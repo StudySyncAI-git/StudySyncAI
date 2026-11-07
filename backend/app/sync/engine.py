@@ -151,6 +151,17 @@ class SyncEngine:
                 dup_is_weak = dup.provider_item_id.startswith(weak)
                 if i_am_weak or not dup_is_weak:
                     st.status = "superseded"
+                    # 映射迁移：弱源已建 To Do 而强源没有时，把映射转移给强源
+                    # （同一真实任务换了数据源描述，不丢待办、不重复建）
+                    my_mapping = self.db.execute(select(TodoTask).where(
+                        TodoTask.source_task_id == st.id)).scalar_one_or_none()
+                    dup_mapping = self.db.execute(select(TodoTask).where(
+                        TodoTask.source_task_id == dup.id)).scalar_one_or_none()
+                    if my_mapping is not None and dup_mapping is None:
+                        my_mapping.source_task_id = dup.id
+                        my_mapping.last_synced_hash = dup.content_hash
+                        dup.status = "synced"
+                        log.info("映射迁移：%s → 通知源", st.title)
                     self.db.commit()
                     return SyncResult("skipped", st.id,
                                       f"与既有任务重复（{dup.provider_item_id[:24]}）")

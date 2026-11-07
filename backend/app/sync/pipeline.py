@@ -209,7 +209,7 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                     _norm_title(t.title))
         for st in db.scalars(select(SourceTask).where(
                 SourceTask.provider == "chaoxing",
-                SourceTask.status == "synced",
+                SourceTask.status.in_(["synced", "recorded"]),
                 SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all():
             c = db.get(Course, st.course_id)
             cname = _norm_title(c.name) if c else ""
@@ -217,6 +217,26 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                 r3 = engine.mark_submitted(st)
                 stats["submitted"] = stats.get("submitted", 0) + 1
                 log.info("[%s] 提交检测：%s %s", r3.action, st.title, r3.detail)
+        # 自愈：补推历史遗留的 recorded 待办（回溯轮 no-push 或滑出通知窗口的行）
+        for st in db.scalars(select(SourceTask).where(
+                SourceTask.status == "recorded",
+                SourceTask.item_type.in_(["homework", "exam", "quiz"]),
+                SourceTask.provider == "chaoxing")).all():
+            try:
+                task = CanonicalTask.model_validate_json(st.raw_json or "{}")
+            except Exception:
+                continue
+            course_row = db.get(Course, st.course_id)
+            if course_row is None:
+                continue
+            course = CanonicalCourse(
+                provider=course_row.provider,
+                provider_course_id=course_row.provider_course_id,
+                clazz_id=course_row.clazz_id, name=course_row.name,
+                teacher=course_row.teacher)
+            r4 = engine.push(course, task)
+            stats["healed"] = stats.get("healed", 0) + (1 if r4.action != "skipped" else 0)
+            log.info("[自愈] %s %s → %s", r4.action, st.title, r4.detail)
         stats["ok"] = True
     except LoginExpiredError:
         stats["error"] = "login_expired"
