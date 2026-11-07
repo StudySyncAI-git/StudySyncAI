@@ -1,0 +1,124 @@
+"""StudySync AI CLI（V0.1）。
+
+用法：
+  python -m app.cli init                 # 建库（alembic 迁移）
+  python -m app.cli auth-microsoft       # 设备码流授权（token 入 keyring）
+  python -m app.cli demo-push [--bump]   # MockProvider → To Do 全链路演示
+  python -m app.cli status               # 数据库与授权状态
+"""
+from __future__ import annotations
+
+import sys
+
+from sqlalchemy import func, select
+
+from app.core.config import get_settings
+from app.core.logging import setup_logging
+from app.db import make_session
+from app.models import Base, Course, SourceTask, SyncRecord, TodoTask
+from app.providers.mock import MockProvider
+from app.sync.engine import SyncEngine
+from app.sync.graph_client import AuthError, GraphClient
+
+
+def _out(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def cmd_init() -> int:
+    s = get_settings()
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config("alembic.ini")
+    command.upgrade(cfg, "head")
+    _out(f"[OK] 数据库就绪：{s.db_path}")
+    return 0
+
+
+def cmd_auth_microsoft() -> int:
+    s = get_settings()
+    g = GraphClient(s)
+    try:
+        flow = g.start_device_flow()
+    except AuthError as e:
+        _out(f"[FAIL] {e}")
+        return 1
+    _out("=" * 52)
+    _out("请在浏览器打开: " + flow["verification_uri"])
+    _out("输入代码:     " + flow["user_code"])
+    _out("=" * 52)
+    _out("[TIP] 登录你的 Microsoft 账号并确认授权（等待中，最长 15 分钟）")
+    try:
+        g.complete_device_flow(flow["device_code"], timeout=int(flow.get("expires_in", 900)),
+                               interval=int(flow.get("interval", 5)))
+    except AuthError as e:
+        _out(f"[FAIL] {e}")
+        return 1
+    _out("[OK] 授权成功，令牌已存入 Windows 凭据管理器")
+    list_id = g.ensure_list(s.todo_list_name)
+    _out(f"[OK] To Do 列表「{s.todo_list_name}」就绪：{list_id}")
+    return 0
+
+
+def cmd_status() -> int:
+    s = get_settings()
+    g = GraphClient(s)
+    db = make_session()
+    _out(f"MS_CLIENT_ID: {'已配置' if s.ms_client_id else '未配置（.env）'}")
+    _out(f"Microsoft 授权: {'已授权' if g.has_refresh_token() else '未授权'}")
+    if not s.db_path.exists():
+        _out("数据库: 未初始化（先运行 init）")
+        return 0
+    _out(f"课程 {db.scalar(select(func.count(Course.id)))} 门 | "
+         f"任务 {db.scalar(select(func.count(SourceTask.id)))} 条 | "
+         f"映射 {db.scalar(select(func.count(TodoTask.id)))} 条 | "
+         f"同步记录 {db.scalar(select(func.count(SyncRecord.id)))} 条")
+    return 0
+
+
+def cmd_demo_push(bump: bool = False) -> int:
+    s = get_settings()
+    g = GraphClient(s)
+    if not g.has_refresh_token():
+        _out("[FAIL] 未授权，请先运行 auth-microsoft")
+        return 1
+    db = make_session()
+    provider = MockProvider(bump_due=bump)
+    engine = SyncEngine(db, g, s.todo_list_name)
+    stats: dict[str, int] = {}
+    for course in provider.fetch_courses():
+        for task in provider.fetch_tasks(course):
+            r = engine.push(course, task)
+            stats[r.action] = stats.get(r.action, 0) + 1
+            _out(f"  [{r.action:^8}] {task.item_type:8} {task.title} {r.detail}")
+    _out(f"[DONE] {stats}")
+    return 0 if "error" not in stats else 1
+
+
+def main() -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    setup_logging("WARNING")
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        _out(__doc__)
+        return 0
+    cmd = args[0]
+    if cmd == "init":
+        return cmd_init()
+    if cmd == "auth-microsoft":
+        return cmd_auth_microsoft()
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "demo-push":
+        return cmd_demo_push(bump="--bump" in args)
+    _out(f"未知命令: {cmd}\n{__doc__}")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

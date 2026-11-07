@@ -1,0 +1,207 @@
+"""同步引擎（V0.1 范围：create / update + 幂等 + 映射）。
+
+三重防重复：
+  1. source_tasks 唯一约束 (provider, course_id, item_type, provider_item_id)
+  2. todo_tasks.source_task_id 唯一 → 同一任务至多一条映射
+  3. sync_records.idempotency_key 唯一 → 重试/重推不重复副作用
+
+FR-3.10 截止时间双写：dueDateTime + reminderDateTime 必须齐备。
+提醒规则：作业/测验 = 截止前 24h；考试 = 开考前 24h（开考前 3 天的二次提醒
+由本地 Windows Toast 在 V1.0 补充——To Do 单任务仅支持一个提醒时间）。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Course, SourceTask, SyncRecord, TodoTask, utcnow
+from app.schemas.canonical import CanonicalCourse, CanonicalTask
+from app.sync.graph_client import GraphClient
+
+log = logging.getLogger("sync.engine")
+
+PREFIX = {"homework": "[作业] ", "exam": "[考试] ", "quiz": "[测验] ", "notice": "[通知] "}
+
+
+def content_hash(t: CanonicalTask) -> str:
+    blob = json.dumps(t.semantic_dict(), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def compute_reminder(item_type: str, due_at: datetime) -> datetime:
+    hours = 24
+    return due_at - timedelta(hours=hours)
+
+
+def _dtz(v: datetime | None) -> dict | None:
+    """aware UTC datetime → Graph DateTimeTimeZone（统一 UTC）。"""
+    if v is None:
+        return None
+    if v.tzinfo is None:
+        v = v.replace(tzinfo=timezone.utc)
+    return {"dateTime": v.astimezone(timezone.utc)
+            .replace(tzinfo=None).isoformat(timespec="seconds") + ".0000000",
+            "timeZone": "UTC"}
+
+
+def build_payload(t: CanonicalTask, course_name: str) -> dict:
+    title = f"{PREFIX.get(t.item_type, '')}{course_name}：{t.title}"
+    body_parts = [t.description] if t.description else []
+    if t.exam_end_at:
+        body_parts.append(f"考试结束：{t.exam_end_at:%Y-%m-%d %H:%M} (UTC)")
+    payload: dict = {
+        "title": title[:255],
+        "importance": t.importance,
+        "body": {"content": "\n".join(body_parts)[:1000], "contentType": "text"},
+    }
+    due = _dtz(t.due_at)
+    if due:
+        payload["dueDateTime"] = due
+        payload["reminderDateTime"] = _dtz(compute_reminder(t.item_type, t.due_at))
+        payload["isReminderOn"] = True
+    if t.url:
+        payload["linkedResource"] = {
+            "applicationName": "StudySync AI",
+            "displayName": "在学习通中打开",
+            "webUrl": t.url,
+        }
+    return payload
+
+
+@dataclass
+class SyncResult:
+    action: str          # created / updated / skipped / error
+    source_task_id: int
+    detail: str = ""
+
+
+class SyncEngine:
+    def __init__(self, db: Session, graph: GraphClient, list_name: str) -> None:
+        self.db = db
+        self.graph = graph
+        self.list_name = list_name
+        self._list_id: str | None = None
+
+    @property
+    def list_id(self) -> str:
+        if not self._list_id:
+            self._list_id = self.graph.ensure_list(self.list_name)
+        return self._list_id
+
+    # ---------------- 入口 ----------------
+
+    def push(self, course: CanonicalCourse, task: CanonicalTask) -> SyncResult:
+        course_row = self._upsert_course(course)
+        st = self._upsert_source_task(course_row.id, task)
+
+        if task.item_type == "notice":
+            st.status = "ignored"
+            self.db.commit()
+            return SyncResult("skipped", st.id, "普通公告不进待办")
+
+        mapping = self.db.execute(
+            select(TodoTask).where(TodoTask.source_task_id == st.id)).scalar_one_or_none()
+        try:
+            if mapping is None:
+                return self._create(st, course_row.name, task)
+            return self._update(st, mapping, course_row.name, task)
+        except Exception as e:  # GraphError/AuthError/网络
+            self._record(st.id, "update" if mapping else "create", "failed",
+                         f"{st.id}:fail:{content_hash(task)}", error=str(e))
+            self.db.commit()
+            return SyncResult("error", st.id, str(e))
+
+    # ---------------- 内部 ----------------
+
+    def _upsert_course(self, c: CanonicalCourse) -> Course:
+        row = self.db.execute(select(Course).where(
+            Course.provider == c.provider,
+            Course.provider_course_id == c.provider_course_id,
+            Course.clazz_id == c.clazz_id)).scalar_one_or_none()
+        if row is None:
+            row = Course(provider=c.provider, provider_course_id=c.provider_course_id,
+                         clazz_id=c.clazz_id, name=c.name, teacher=c.teacher, term=c.term)
+            self.db.add(row)
+            self.db.flush()
+        else:
+            row.name, row.teacher = c.name, c.teacher
+            row.last_seen_at = utcnow()
+        self.db.commit()
+        return row
+
+    def _upsert_source_task(self, course_id: int, t: CanonicalTask) -> SourceTask:
+        h = content_hash(t)
+        row = self.db.execute(select(SourceTask).where(
+            SourceTask.provider == t.provider, SourceTask.course_id == course_id,
+            SourceTask.item_type == t.item_type,
+            SourceTask.provider_item_id == t.provider_item_id)).scalar_one_or_none()
+        if row is None:
+            row = SourceTask(
+                provider=t.provider, course_id=course_id, item_type=t.item_type,
+                provider_item_id=t.provider_item_id, title=t.title,
+                raw_json=json.dumps(t.raw_payload, ensure_ascii=False),
+                content_hash=h, status="discovered")
+            self.db.add(row)
+        else:
+            row.last_seen_at = utcnow()
+            if row.content_hash != h:
+                row.content_hash = h
+                row.last_changed_at = utcnow()
+            row.title = t.title
+            row.raw_json = json.dumps(t.raw_payload, ensure_ascii=False)
+        self.db.commit()
+        return row
+
+    def _idempotent(self, key: str) -> SyncRecord | None:
+        """已存在同 key 的成功记录 → 直接跳过（幂等）。"""
+        rec = self.db.execute(select(SyncRecord).where(
+            SyncRecord.idempotency_key == key)).scalar_one_or_none()
+        return rec if rec and rec.status == "success" else None
+
+    def _create(self, st: SourceTask, course_name: str, t: CanonicalTask) -> SyncResult:
+        key = f"{st.id}:create"
+        if self._idempotent(key):
+            return SyncResult("skipped", st.id, "已创建过（幂等命中）")
+        remote = self.graph.create_task(self.list_id, build_payload(t, course_name))
+        self.db.add(TodoTask(source_task_id=st.id, ms_list_id=self.list_id,
+                             ms_task_id=remote["id"], last_synced_hash=st.content_hash))
+        self._record(st.id, "create", "success", key, etag=remote.get("@odata.etag", ""))
+        st.status = "synced"
+        self.db.commit()
+        log.info("created todo task: %s → %s", st.title, remote["id"])
+        return SyncResult("created", st.id, remote["id"])
+
+    def _update(self, st: SourceTask, mapping: TodoTask, course_name: str,
+                t: CanonicalTask) -> SyncResult:
+        if mapping.last_synced_hash == st.content_hash:
+            return SyncResult("skipped", st.id, "无变化")
+        key = f"{st.id}:update:{st.content_hash}"
+        if self._idempotent(key):
+            return SyncResult("skipped", st.id, "该变更已同步（幂等命中）")
+        remote = self.graph.update_task(self.list_id, mapping.ms_task_id,
+                                        build_payload(t, course_name))
+        mapping.last_synced_hash = st.content_hash
+        mapping.last_synced_at = utcnow()
+        self._record(st.id, "update", "success", key, etag=remote.get("@odata.etag", ""))
+        st.status = "synced"
+        self.db.commit()
+        log.info("updated todo task: %s", st.title)
+        return SyncResult("updated", st.id, mapping.ms_task_id)
+
+    def _record(self, source_task_id: int, action: str, status: str, key: str,
+                error: str = "", etag: str = "") -> None:
+        existing = self.db.execute(select(SyncRecord).where(
+            SyncRecord.idempotency_key == key)).scalar_one_or_none()
+        if existing:
+            existing.status, existing.error = status, error
+            existing.attempt += 1
+        else:
+            self.db.add(SyncRecord(source_task_id=source_task_id, action=action,
+                                   status=status, idempotency_key=key,
+                                   error=error, graph_etag=etag))

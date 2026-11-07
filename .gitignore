@@ -1,0 +1,29 @@
+# ===== 秘密与本地数据（绝不入库）=====
+.env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+data/
+spike/**/state/
+
+# ===== Python =====
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+*.egg-info/
+
+# ===== Node =====
+node_modules/
+.next/
+out/
+
+# ===== 系统/编辑器 =====
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

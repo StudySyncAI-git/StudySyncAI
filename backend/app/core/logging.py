@@ -1,0 +1,55 @@
+"""结构化日志 + 秘密脱敏。
+
+所有日志经 RedactingFilter：已知的秘密值与常见模式（Bearer/sk-/长 token）替换为 ***。
+"""
+from __future__ import annotations
+
+import logging
+import re
+import sys
+
+from app.core import security
+
+_PATTERNS = [
+    re.compile(r"Bearer\s+[\w.\-]+", re.I),
+    re.compile(r"sk-[\w\-]{16,}"),
+    re.compile(r"(access_token|refresh_token|vc3|UID)[=:]\s*[\w.\-/]+", re.I),
+]
+_known_secrets: list[str] = []
+
+
+def _collect_known() -> list[str]:
+    vals = [security.get_secret(k) for k in
+            (security.K_MS_REFRESH, security.K_MS_ACCESS, security.K_AI_KEY,
+             security.K_CX_COOKIES)]
+    return [v for v in vals if v and len(v) > 12]
+
+
+def redact(text: str) -> str:
+    for p in _PATTERNS:
+        text = p.sub("***", text)
+    for s in _known_secrets:
+        if s in text:
+            text = text.replace(s, "***")
+    return text
+
+
+class RedactingFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args:
+            record.args = tuple(redact(a) if isinstance(a, str) else a
+                                for a in record.args)
+        record.msg = redact(str(record.msg))
+        return True
+
+
+def setup_logging(level: str = "INFO") -> None:
+    global _known_secrets
+    _known_secrets = _collect_known()
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%H:%M:%S"))
+    handler.addFilter(RedactingFilter())
+    root = logging.getLogger()
+    root.handlers[:] = [handler]
+    root.setLevel(level.upper())
