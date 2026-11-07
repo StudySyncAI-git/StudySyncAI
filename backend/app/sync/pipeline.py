@@ -24,6 +24,12 @@ from app.sync.graph_client import GraphClient
 
 log = logging.getLogger("sync.pipeline")
 
+
+def _norm_title(t: str) -> str:
+    """标题归一化（去空白），用于跨源匹配（'3-2作业' vs '3-2 作业'）。"""
+    return "".join(str(t).split())
+
+
 # 无课程归属的通知统一挂到「通知中心」桶
 NOTICE_BUCKET = CanonicalCourse(provider="chaoxing", provider_course_id="_notices",
                                 clazz_id="", name="通知中心")
@@ -162,8 +168,9 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         # 通知接口只有最近一页，消失不代表撤回）
         from json import loads as _loads
         from datetime import datetime as _dt, timezone as _tz
-        present = {t.provider_item_id for t in all_tasks
-                   if t.provider_item_id.startswith("examlist:")}
+        present_rows = {t.provider_item_id: t for t in all_tasks
+                        if t.provider_item_id.startswith("examlist:")}
+        present = set(present_rows)
         for st in db.scalars(select(SourceTask).where(
                 SourceTask.provider == "chaoxing",
                 SourceTask.provider_item_id.like("examlist:%"),
@@ -179,6 +186,25 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                 else engine.handle_withdrawn(st, settings.withdrawn_strategy)
             stats["withdrawn"] = stats.get("withdrawn", 0) + 1
             log.info("[%s] 撤回/结束检测：%s %s", r2.action, st.title, r2.detail)
+
+        # 提交状态处理（FR-3.11）：「已交」标注按 课程+标题 传播到活跃任务
+        # （可能是被去重保留的通知源任务）；作业列表状态源接入后同样走此通道
+        submitted_map: dict[str, set[str]] = {}
+        for t in all_tasks:
+            if t.item_type in ("exam", "quiz") and t.raw_payload.get("submitted"):
+                c, _ = resolve_course(db, course_list, t)
+                submitted_map.setdefault(_norm_title(c.name), set()).add(
+                    _norm_title(t.title))
+        for st in db.scalars(select(SourceTask).where(
+                SourceTask.provider == "chaoxing",
+                SourceTask.status == "synced",
+                SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all():
+            c = db.get(Course, st.course_id)
+            cname = _norm_title(c.name) if c else ""
+            if _norm_title(st.title) in submitted_map.get(cname, set()):
+                r3 = engine.mark_submitted(st)
+                stats["submitted"] = stats.get("submitted", 0) + 1
+                log.info("[%s] 提交检测：%s %s", r3.action, st.title, r3.detail)
         stats["ok"] = True
     except LoginExpiredError:
         stats["error"] = "login_expired"

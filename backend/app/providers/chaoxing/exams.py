@@ -45,16 +45,20 @@ def row_to_task(row: list[str]) -> CanonicalTask | None:
     start, end = bj_to_utc(m.group(1)), bj_to_utc(m.group(2))
     item_type = "quiz" if any(w in name for w in _QUIZ_WORDS) else "exam"
     status = row[4].strip()
+    submit_state = row[5].strip()
+    # 提交状态（第 6 列，实测值：未交 / 已交）：已提交的不再进待办
+    submitted = ("已交" in submit_state) or ("已完成" in submit_state)
     provider_item_id = "examlist:" + hashlib.sha1(
         f"{name}|{m.group(1)}|{m.group(2)}".encode()).hexdigest()[:16]
     return CanonicalTask(
         provider="chaoxing", provider_course_id="", clazz_id="",
         item_type=item_type, provider_item_id=provider_item_id,
         title=name,
-        description=f"{row[3]}分钟 | 状态：{status} | 提交：{row[5]}",
+        description=f"{row[3]}分钟 | 状态：{status} | 提交：{submit_state}",
         due_at=start, exam_start_at=start, exam_end_at=end,
         importance="normal" if item_type == "quiz" else "high",
-        raw_payload={"row": row})
+        raw_payload={"row": row, "submitted": submitted,
+                     "submit_state": submit_state})
 
 
 def fetch_exams(http: ChaoxingHTTP) -> list[CanonicalTask]:

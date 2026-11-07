@@ -156,6 +156,15 @@ class SyncEngine:
                 dup.status = "superseded"   # 对方是弱源，让对方让位
                 self.db.commit()
 
+        mapping = self.db.execute(
+            select(TodoTask).where(TodoTask.source_task_id == st.id)).scalar_one_or_none()
+
+        # 已提交过滤（FR-3.11）：provider 标记 submitted 的任务不建待办
+        if task.raw_payload.get("submitted") and mapping is None:
+            st.status = "submitted"
+            self.db.commit()
+            return SyncResult("skipped", st.id, "已提交，不建待办")
+
         if self.graph is None:
             st.status = "recorded"
             self.db.commit()
@@ -169,8 +178,6 @@ class SyncEngine:
             self.db.commit()
             return SyncResult("skipped", st.id, "普通公告不进待办")
 
-        mapping = self.db.execute(
-            select(TodoTask).where(TodoTask.source_task_id == st.id)).scalar_one_or_none()
         try:
             if mapping is None:
                 return self._create(st, course_row.name, task)
@@ -307,6 +314,25 @@ class SyncEngine:
         st.status = "ended"
         self.db.commit()
         return SyncResult("skipped", st.id, "已结束，标记完成")
+
+    def mark_submitted(self, st: SourceTask) -> SyncResult:
+        """任务在源端已提交（FR-3.11）→ To Do 待办自动打勾完成（不加任何标注）。"""
+        if st.status == "submitted":
+            return SyncResult("skipped", st.id, "已是提交状态")
+        mapping = self.db.execute(select(TodoTask).where(
+            TodoTask.source_task_id == st.id)).scalar_one_or_none()
+        if mapping is not None and self.graph is not None:
+            try:
+                if mapping.remote_status == "active":
+                    self.graph.update_task(mapping.ms_list_id, mapping.ms_task_id,
+                                           {"status": "completed", "isReminderOn": False})
+                mapping.remote_status = "completed"
+            except GraphError as e:
+                return SyncResult("error", st.id, str(e))
+        st.status = "submitted"
+        self.db.commit()
+        log.info("submitted: %s（待办自动完成）", st.title)
+        return SyncResult("skipped", st.id, "已提交，待办自动完成")
 
     # ---------------- 失败重试 ----------------
 
