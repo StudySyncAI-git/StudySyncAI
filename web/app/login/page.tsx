@@ -1,0 +1,130 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import { useCallback, useEffect, useState } from "react";
+import { api, post } from "@/lib/api";
+
+const LiquidGlass = dynamic(() => import("liquid-glass-react"), { ssr: false });
+
+interface CxState { status: string; qr_b64: string; msg: string; }
+interface MsState { authed: boolean; flow: { status: string; user_code: string; url: string; msg: string; }; }
+
+export default function Login() {
+  const [cx, setCx] = useState<CxState | null>(null);
+  const [ms, setMs] = useState<MsState | null>(null);
+
+  const loadStatus = useCallback(() => {
+    api<{ has_session: boolean }>("/auth/chaoxing/status").then(() => {}).catch(() => {});
+    api<CxState>("/auth/chaoxing/qr/poll").then(setCx).catch(() => {});
+    api<MsState>("/auth/microsoft/status").then(setMs).catch(() => {});
+  }, []);
+  useEffect(() => { loadStatus(); }, [loadStatus]);
+
+  // 扫码轮询
+  useEffect(() => {
+    if (!cx || !["waiting", "scanned", "starting"].includes(cx.status)) return;
+    const t = setInterval(
+      () => api<CxState>("/auth/chaoxing/qr/poll").then(setCx).catch(() => {}), 2500);
+    return () => clearInterval(t);
+  }, [cx?.status]);
+
+  // 微软授权轮询
+  useEffect(() => {
+    if (!ms || ms.flow.status !== "waiting") return;
+    const t = setInterval(
+      () => api<MsState>("/auth/microsoft/status").then(setMs).catch(() => {}), 4000);
+    return () => clearInterval(t);
+  }, [ms?.flow.status]);
+
+  const startQr = () => {
+    post("/auth/chaoxing/qr/start").then(setCx).catch(() => {});
+  };
+  const startMs = () => {
+    post("/auth/microsoft/device/start").catch(() => {});
+    loadStatus();
+  };
+
+  const dot = (ok: boolean) =>
+    `inline-block h-2 w-2 rounded-full ${ok ? "bg-[var(--pine)]" : "bg-white/25"}`;
+
+  return (
+    <div className="mx-auto max-w-2xl">
+      <h1 className="mb-8 text-center text-xl font-semibold">账号连接</h1>
+
+      {/* 签名时刻：扫码悬浮玻璃卡 */}
+      <div className="mb-8 flex justify-center">
+        <LiquidGlass displacementScale={70} blurAmount={0.09} saturation={160}
+          aberrationIntensity={2.5} elasticity={0.4} cornerRadius={28}>
+          <div className="w-88 p-8 text-center">
+            <div className="mb-1 text-sm font-medium">学习通</div>
+            <div className="mb-5 text-xs text-[var(--ink-dim)]">
+              扫码登录 · 不碰密码 · 不碰验证码
+            </div>
+
+            {cx?.status === "success" ? (
+              <div className="py-10">
+                <div className="text-3xl">✓</div>
+                <div className="mt-3 text-sm text-[var(--pine)]">会话已建立</div>
+                <div className="mt-1 text-xs text-[var(--ink-dim)]">{cx.msg}</div>
+              </div>
+            ) : cx?.qr_b64 && ["waiting", "scanned"].includes(cx.status) ? (
+              <div>
+                <img
+                  src={`data:image/png;base64,${cx.qr_b64}`}
+                  alt="学习通登录二维码"
+                  width={210} height={210}
+                  className="mx-auto rounded-xl bg-white p-2"
+                />
+                <div className="mt-4 text-xs text-[var(--ink-dim)]">
+                  {cx.msg || "打开学习通 App → 扫一扫 → 确认登录"}
+                </div>
+              </div>
+            ) : (
+              <div className="py-8">
+                <div className="mb-4 text-xs text-[var(--ink-dim)]">
+                  {cx?.status === "failed" ? cx.msg : "二维码约 3 分钟有效，过期自动刷新"}
+                </div>
+                <button onClick={startQr}
+                  className="rounded-xl bg-[var(--pine)]/20 px-6 py-2.5 text-sm shadow-[inset_0_0_0_1px_rgba(76,175,142,.4)] transition-colors hover:bg-[var(--pine)]/30">
+                  {cx?.status === "failed" ? "重试" : "显示二维码"}
+                </button>
+              </div>
+            )}
+          </div>
+        </LiquidGlass>
+      </div>
+
+      {/* Microsoft 设备码 */}
+      <div className="glass-panel rounded-2xl p-6">
+        <div className="mb-1 flex items-center gap-2 text-sm font-medium">
+          <span className={dot(!!ms?.authed)} />
+          Microsoft To Do
+        </div>
+        <div className="mb-4 text-xs text-[var(--ink-dim)]">
+          设备码授权 · 仅访问你自己的待办列表
+        </div>
+        {ms?.authed && ms.flow.status !== "waiting" ? (
+          <div className="text-sm text-[var(--pine)]">已授权</div>
+        ) : ms?.flow.status === "waiting" ? (
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="rounded-xl bg-white/10 px-5 py-3">
+              <div className="text-[10px] uppercase tracking-widest text-[var(--ink-dim)]">代码</div>
+              <div className="tabular text-xl font-semibold tracking-[0.2em]">
+                {ms.flow.user_code}
+              </div>
+            </div>
+            <div className="text-xs leading-relaxed text-[var(--ink-dim)]">
+              浏览器打开 <span className="text-[var(--ink)]">{ms.flow.url}</span>
+              <br />输入上方代码并登录确认
+            </div>
+          </div>
+        ) : (
+          <button onClick={startMs}
+            className="rounded-xl bg-white/10 px-5 py-2 text-sm transition-colors hover:bg-white/16">
+            {ms?.flow.status === "failed" ? "重试授权" : "开始授权"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,128 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import { useCallback, useEffect, useState } from "react";
+import { api, fmtDue, post } from "@/lib/api";
+import { Btn, Section, StatusPill, TypeBadge } from "@/components/ui";
+
+const LiquidGlass = dynamic(() => import("liquid-glass-react"), { ssr: false });
+
+interface Dash {
+  courses: number;
+  source_tasks: number;
+  todo_mappings: number;
+  sync_failed: number;
+  manual_queue: number;
+  by_status: Record<string, number>;
+  recent_synced: { id: number; title: string; item_type: string; status: string;
+    course: string; due_at: string | null }[];
+  last_sync_at: string | null;
+}
+
+export default function Dashboard() {
+  const [d, setD] = useState<Dash | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => api<Dash>("/dashboard").then(setD).catch(() => {}), []);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 20000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const poll = async () => {
+    setBusy(true);
+    await post("/poll").catch(() => {});
+    await load();
+    setBusy(false);
+  };
+
+  const active = (d?.by_status.synced ?? 0) + (d?.by_status.manual_required ?? 0);
+
+  return (
+    <div>
+      {/* 签名时刻：今日焦点玻璃卡 */}
+      <div className="mb-8">
+        <LiquidGlass
+          displacementScale={64}
+          blurAmount={0.1}
+          saturation={150}
+          aberrationIntensity={2}
+          elasticity={0.35}
+          cornerRadius={26}
+        >
+          <div className="flex flex-wrap items-end justify-between gap-6 p-8">
+            <div>
+              <div className="text-xs tracking-widest text-[var(--ink-dim)]">
+                正在进行的学习任务
+              </div>
+              <div className="mt-2 flex items-baseline gap-3">
+                <span className="tabular text-7xl font-semibold leading-none">
+                  {d ? active : "…"}
+                </span>
+                <span className="text-sm text-[var(--ink-dim)]">
+                  项待办在册
+                  {d && d.manual_queue > 0 && (
+                    <span className="text-[var(--c-quiz)]">
+                      （{d.manual_queue} 项待你确认）
+                    </span>
+                  )}
+                </span>
+              </div>
+            </div>
+            <div className="flex gap-8">
+              {[
+                { n: d?.by_status.submitted ?? 0, l: "已提交" },
+                { n: d?.by_status.withdrawn ?? 0 + (d?.by_status.ended ?? 0), l: "已结束" },
+                { n: d?.sync_failed ?? 0, l: "同步失败" },
+              ].map((x, i) => (
+                <div key={i} className="text-center">
+                  <div className="tabular text-2xl font-medium">{x.n}</div>
+                  <div className="mt-1 text-[11px] text-[var(--ink-dim)]">{x.l}</div>
+                </div>
+              ))}
+            </div>
+            <Btn tone="primary" onClick={poll} disabled={busy}>
+              {busy ? "采集中…" : "立即采集一轮"}
+            </Btn>
+          </div>
+        </LiquidGlass>
+      </div>
+
+      <Section
+        title="最近同步"
+        right={
+          <span className="text-xs text-[var(--ink-dim)]">
+            {d?.last_sync_at ? `最近活动 ${d.last_sync_at.slice(5, 16)}` : ""}
+          </span>
+        }
+      >
+        <div className="glass-panel rounded-2xl px-2 py-1">
+          {d?.recent_synced.length ? (
+            d.recent_synced.map((t) => (
+              <div
+                key={t.id}
+                className="flex items-center gap-3 rounded-xl px-4 py-3 transition-colors hover:bg-white/5"
+              >
+                <TypeBadge type={t.item_type} />
+                <span className="min-w-0 flex-1 truncate text-sm">
+                  <span className="text-[var(--ink-dim)]">{t.course}</span>
+                  <span className="mx-2 opacity-40">·</span>
+                  {t.title}
+                </span>
+                <span className="tabular hidden w-44 text-right text-xs text-[var(--ink-dim)] sm:block">
+                  {fmtDue(t.due_at)}
+                </span>
+                <StatusPill status={t.status} />
+              </div>
+            ))
+          ) : (
+            <div className="px-4 py-10 text-center text-sm text-[var(--ink-dim)]">
+              还没有同步的任务——点击上方「立即采集一轮」试试
+            </div>
+          )}
+        </div>
+      </Section>
+    </div>
+  );
+}
