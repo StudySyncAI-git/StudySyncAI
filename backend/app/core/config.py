@@ -17,7 +17,8 @@ class Settings(BaseSettings):
     # Microsoft
     ms_client_id: str = ""
     ms_tenant: str = "common"  # common / consumers / organizations
-    todo_list_name: str = "StudySync"
+    # To Do 目标列表：留空 = 系统默认「任务」列表（defaultList）；填名字 = 专用列表
+    todo_list_name: str = ""
 
     # AIHubMix（V0.3）
     aihubmix_base_url: str = "https://aihubmix.com/v1"

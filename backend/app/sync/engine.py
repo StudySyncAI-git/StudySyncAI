@@ -99,22 +99,27 @@ class SyncEngine:
             return self._list_id
         if self.graph is None:
             raise RuntimeError("graph 未连接（仅入库模式）")
-        row = self.db.get(UserSetting, "ms_list_id")
-        if row is not None and row.value:
-            self._list_id = row.value
+        row_id = self.db.get(UserSetting, "ms_list_id")
+        row_name = self.db.get(UserSetting, "ms_list_name")
+        if row_id is not None and row_id.value and row_name is not None \
+                and row_name.value == self.list_name:
+            self._list_id = row_id.value
             return self._list_id
         self._list_id = self.graph.ensure_list(self.list_name)
         self.db.merge(UserSetting(key="ms_list_id", value=self._list_id,
+                                  updated_at=utcnow()))
+        self.db.merge(UserSetting(key="ms_list_name", value=self.list_name,
                                   updated_at=utcnow()))
         self.db.commit()
         return self._list_id
 
     def invalidate_list_cache(self) -> None:
-        """列表疑似消失（404）时清缓存，下轮重新解析。"""
+        """列表疑似消失（404）或配置变更时清缓存，下轮重新解析。"""
         self._list_id = None
-        row = self.db.get(UserSetting, "ms_list_id")
-        if row is not None:
-            self.db.delete(row)
+        for key in ("ms_list_id", "ms_list_name"):
+            row = self.db.get(UserSetting, key)
+            if row is not None:
+                self.db.delete(row)
         self.db.commit()
 
     # ---------------- 入口 ----------------

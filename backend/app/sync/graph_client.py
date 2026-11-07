@@ -142,16 +142,22 @@ class GraphClient:
     # ---------------- To Do ----------------
 
     def ensure_list(self, name: str) -> str:
-        """按名称查找任务列表；不存在才创建。
+        """解析目标列表：name 为空 = 系统默认列表（defaultList，客户端显示「任务」）；
+        非空 = 按名称查找专用列表，不存在才创建。
 
-        注意：自定义列表的 wellknownListName 可能是 ""（组织账号）或
-        None/缺失（个人账号）——只排除知名列表（defaultList/flaggedEmail 等）。
-        实测曾因只匹配 =="" 而反复建出 StudySync(1)(2)(3)。
+        注意：自定义列表的 wellknownListName 实测见过三种值：""（组织账号）、
+        JSON null、以及字符串 "none"（个人账号，最坑）——三种都视为非知名列表。
         """
         r = self._g("GET", "/me/todo/lists")
         for lst in r.json().get("value", []):
-            if lst.get("wellknownListName") in ("", None) and lst.get("displayName") == name:
+            wk = lst.get("wellknownListName")
+            is_custom = wk in ("", None, "none")
+            if not name and wk == "defaultList":
                 return lst["id"]
+            if name and is_custom and lst.get("displayName") == name:
+                return lst["id"]
+        if not name:
+            raise GraphError(404, "未找到系统默认列表（defaultList）")
         r = self._g("POST", "/me/todo/lists", {"displayName": name})
         return r.json()["id"]
 
