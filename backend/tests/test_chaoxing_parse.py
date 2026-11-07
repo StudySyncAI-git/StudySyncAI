@@ -74,15 +74,27 @@ def test_homework_notice_with_cr_linebreaks():
     assert "\r" not in t.raw_payload["courseName"]
 
 
-def test_exam_notice_due_is_start():
+def test_exam_notice_self_paced_due_is_window_end():
+    # 自主考试（窗口期内随时可考）→ due = 窗口关闭时间
     t, ev = notice_to_task(_raw(
         "考试通知",
         "课程名称：线性代数A考试名称：期中考试"
         "开始时间：2026-11-20 18:00结束时间：2026-11-20 20:00考试形式：自主考试"))
     assert t is not None and t.item_type == "exam"
     assert t.importance == "high"
-    assert t.due_at == t.exam_start_at == datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
-    assert t.exam_end_at == datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+    assert t.due_at == t.exam_end_at == datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+    assert t.exam_start_at == datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+
+
+def test_exam_notice_fixed_window_due_is_start():
+    # 固定时段考试（两小时卷）→ due = 开考时间（开考即无法准备）
+    t, ev = notice_to_task(_raw(
+        "考试通知",
+        "课程名称：线性代数A考试名称：期末考试"
+        "开始时间：2026-12-25 08:00结束时间：2026-12-25 10:00"))
+    assert t is not None and t.item_type == "exam"
+    assert t.due_at == t.exam_start_at == datetime(2026, 12, 25, 0, 0, tzinfo=UTC)
+    assert t.exam_end_at == datetime(2026, 12, 25, 2, 0, tzinfo=UTC)
 
 
 def test_status_event_not_a_task():

@@ -27,7 +27,8 @@ def test_exam_row_parse():
     assert t is not None
     assert t.item_type == "quiz"             # 「章测」→ 测验
     assert t.exam_start_at == datetime(2026, 11, 6, 10, 0, tzinfo=UTC)
-    assert t.due_at == t.exam_start_at       # FR-3.10：due = 开考
+    # 窗口 >12h = 自主考试 → due = 窗口关闭（FR-3.10 修正）
+    assert t.due_at == t.exam_end_at == datetime(2026, 11, 8, 15, 59, tzinfo=UTC)
     assert t.provider_item_id.startswith("examlist:")
     # 同名同时窗 → 稳定哈希 ID
     assert row_to_task(_FAKE_ROW).provider_item_id == t.provider_item_id

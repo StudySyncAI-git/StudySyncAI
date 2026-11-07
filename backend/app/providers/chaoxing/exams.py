@@ -50,15 +50,19 @@ def row_to_task(row: list[str]) -> CanonicalTask | None:
     submitted = ("已交" in submit_state) or ("已完成" in submit_state)
     provider_item_id = "examlist:" + hashlib.sha1(
         f"{name}|{m.group(1)}|{m.group(2)}".encode()).hexdigest()[:16]
+    # 窗口 >12h 视为自主考试（章测类）：due = 窗口关闭；固定时段考试 due = 开考
+    self_paced = (end - start).total_seconds() > 12 * 3600
     return CanonicalTask(
         provider="chaoxing", provider_course_id="", clazz_id="",
         item_type=item_type, provider_item_id=provider_item_id,
         title=name,
         description=f"{row[3]}分钟 | 状态：{status} | 提交：{submit_state}",
-        due_at=start, exam_start_at=start, exam_end_at=end,
+        due_at=end if self_paced else start,
+        exam_start_at=start, exam_end_at=end,
         importance="normal" if item_type == "quiz" else "high",
         raw_payload={"row": row, "submitted": submitted,
-                     "submit_state": submit_state})
+                     "submit_state": submit_state,
+                     "exam_mode": "self_paced" if self_paced else "fixed"})
 
 
 def fetch_exams(http: ChaoxingHTTP) -> list[CanonicalTask]:

@@ -101,8 +101,15 @@ def notice_to_task(raw: dict) -> tuple[CanonicalTask | None, str | None]:
                       f"考试时间：{m['start']} 至 {m['end']}")
         t.exam_start_at = bj_to_utc(m["start"])
         t.exam_end_at = bj_to_utc(m["end"])
-        t.due_at = t.exam_start_at              # FR-3.10：考试 due = 开考时间
+        # FR-3.10 修正：区分考试形态——
+        #   固定时段考试（窗口 ≤ 12h，如期末两小时卷）→ due = 开考时间（开考即无法准备）
+        #   自主考试/长窗口（章测等，或注明「自主考试」）→ due = 窗口关闭时间
+        self_paced = "自主" in content or (
+            t.exam_start_at and t.exam_end_at
+            and (t.exam_end_at - t.exam_start_at).total_seconds() > 12 * 3600)
+        t.due_at = t.exam_end_at if (self_paced and t.exam_end_at) else t.exam_start_at
         t.raw_payload["courseName"] = m["course"].strip()
+        t.raw_payload["exam_mode"] = "self_paced" if self_paced else "fixed"
         return t, None
 
     return base_task("notice", title or content[:40] or "(无标题)",
