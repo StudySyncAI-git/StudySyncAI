@@ -57,7 +57,7 @@ export default function Parse() {
       <p className="mb-6 text-xs text-[var(--ink-dim)]">
         老师手写的通知会先由 AI 判断（系统模板通知不走 AI）。AI 拿不准的进入这里，由你一锤定音——未经确认绝不进待办。
       </p>
-      {msg && <div className="mb-4 rounded-xl bg-[var(--pine)]/12 px-4 py-2 text-xs text-[var(--pine)]">{msg}</div>}
+      {msg && <div className="mb-4 rounded-xl bg-[var(--accent)]/12 px-4 py-2 text-xs text-[var(--accent)]">{msg}</div>}
 
       <Section title={`待人工确认（${list.length}）`}>
         <div className="glass-panel rounded-2xl px-2 py-1">
@@ -73,7 +73,7 @@ export default function Parse() {
               {p.ai && (
                 <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 pl-1 text-xs text-[var(--ink-dim)]">
                   <span>AI 判断：
-                    <span style={{ color: p.ai.confidence >= 0.75 ? "var(--pine)" : "var(--c-quiz)" }}>
+                    <span style={{ color: p.ai.confidence >= 0.75 ? "var(--accent)" : "var(--c-quiz)" }}>
                       {CLASS_LABEL[p.ai.classification] ?? p.ai.classification}
                       （置信度 {(p.ai.confidence * 100).toFixed(0)}%）
                     </span>

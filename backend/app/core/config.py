@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8710
     log_level: str = "INFO"
+    dev_reload: bool = False  # 开发期热重载（RELOAD=1）
 
     # 轮询（V0.2）
     poll_enabled: bool = False

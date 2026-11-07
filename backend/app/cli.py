@@ -205,7 +205,8 @@ def cmd_serve() -> int:
     s = get_settings()
     _out(f"[SERVE] http://{s.host}:{s.port}（Ctrl+C 退出）")
     uvicorn.run("app.main:app", host=s.host, port=s.port,
-                log_level=s.log_level.lower())
+                log_level=s.log_level.lower(),
+                reload=bool(getattr(s, "dev_reload", False)))
     return 0
 
 

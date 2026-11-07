@@ -84,7 +84,10 @@ def health() -> dict:
 @router.get("/dashboard")
 def dashboard() -> dict:
     db = make_session()
-    count = lambda q: db.scalar(select(func.count()).select_from(q)) or 0  # noqa: E731
+
+    def count(stmt) -> int:
+        return db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+
     by_status: dict[str, int] = dict(db.execute(
         select(SourceTask.status, func.count()).group_by(SourceTask.status)).all())
     upcoming = db.scalars(
@@ -93,10 +96,10 @@ def dashboard() -> dict:
     # 最近一次成功轮询
     last_poll = db.scalar(select(func.max(SyncRecord.created_at)))
     return {
-        "courses": count(Course.id),
-        "source_tasks": count(SourceTask.id),
-        "todo_mappings": count(TodoTask.id),
-        "sync_failed": count(select(SyncRecord.id).where(SyncRecord.status == "failed")),  # type: ignore[arg-type]
+        "courses": count(select(Course.id)),
+        "source_tasks": count(select(SourceTask.id)),
+        "todo_mappings": count(select(TodoTask.id)),
+        "sync_failed": count(select(SyncRecord.id).where(SyncRecord.status == "failed")),
         "manual_queue": by_status.get("manual_required", 0),
         "by_status": by_status,
         "recent_synced": [{

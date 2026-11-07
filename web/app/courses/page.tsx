@@ -37,7 +37,7 @@ export default function Courses() {
         onClick={() => toggle(c)}
         className={`h-6 w-11 shrink-0 rounded-full transition-colors ${
           c.sync_enabled
-            ? "bg-[var(--pine)]/70 shadow-[0_0_10px_rgba(76,175,142,.35)]"
+            ? "bg-[var(--accent)]/70 shadow-[0_0_10px_rgba(var(--accent-rgb),.35)]"
             : "bg-white/12"
         }`}
       >

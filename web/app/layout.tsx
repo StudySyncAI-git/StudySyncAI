@@ -7,9 +7,15 @@ export const metadata: Metadata = {
   description: "学习通任务 · 自动同步到 Microsoft To Do",
 };
 
+const themeBoot = `try{var t=localStorage.getItem("ss-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="zh-CN">
+      <head>
+        {/* 首帧前应用主题，避免闪烁 */}
+        <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
+      </head>
       <body>
         <div className="aurora">
           <div className="glow3" />

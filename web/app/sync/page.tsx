@@ -50,7 +50,7 @@ export default function Sync() {
             <div key={r.id} className="flex items-center gap-3 rounded-xl px-4 py-2.5 text-xs">
               <span className="tabular w-36 text-[var(--ink-dim)]">{r.created_at.slice(5, 19)}</span>
               <span className="w-12" style={{
-                color: r.status === "success" ? "var(--pine)"
+                color: r.status === "success" ? "var(--accent)"
                   : r.status === "failed" ? "var(--c-exam)" : "var(--c-quiz)" }}>
                 {ACTION_LABEL[r.action] ?? r.action}
               </span>

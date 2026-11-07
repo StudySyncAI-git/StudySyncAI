@@ -1,13 +1,10 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-
-// WebGL 组件只在客户端加载
-const LiquidGlass = dynamic(() => import("liquid-glass-react"), { ssr: false });
+import { ThemeToggle } from "@/components/theme-toggle";
 
 const LINKS = [
   { href: "/", label: "仪表盘" },
@@ -38,7 +35,9 @@ export function Nav() {
   const Light = ({ on, label }: { on: boolean; label: string }) => (
     <div className="flex items-center gap-2">
       <span
-        className={`inline-block h-2 w-2 rounded-full transition-colors ${on ? "bg-[var(--pine)] shadow-[0_0_8px_var(--pine)]" : "bg-white/20"}`}
+        className={`inline-block h-2 w-2 rounded-full transition-all ${
+          on ? "bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]" : "bg-white/20"
+        }`}
       />
       <span className="text-xs text-[var(--ink-dim)]">{label}</span>
     </div>
@@ -46,53 +45,45 @@ export function Nav() {
 
   return (
     <aside className="sticky top-0 h-screen w-56 shrink-0 p-4">
-      <LiquidGlass
-        displacementScale={40}
-        blurAmount={0.125}
-        saturation={130}
-        aberrationIntensity={1.5}
-        elasticity={0.25}
-        cornerRadius={22}
-        className="h-full"
-      >
-        <div className="flex h-full flex-col p-5">
-          <div className="mb-8 px-1">
-            <div className="text-lg font-semibold tracking-wide">StudySync</div>
-            <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
-              学习任务自动同步
-            </div>
-          </div>
-          <nav className="flex flex-col gap-1">
-            {LINKS.map((l) => {
-              const active = path === l.href;
-              return (
-                <Link
-                  key={l.href}
-                  href={l.href}
-                  className={`rounded-xl px-3 py-2 text-sm transition-all ${
-                    active
-                      ? "bg-[var(--pine)]/18 text-[var(--ink)] font-medium shadow-[inset_0_0_0_1px_rgba(76,175,142,.35)]"
-                      : "text-[var(--ink-dim)] hover:bg-white/6 hover:text-[var(--ink)]"
-                  }`}
-                >
-                  {l.label}
-                </Link>
-              );
-            })}
-          </nav>
-          <div className="mt-auto flex flex-col gap-2 px-1 pt-6">
-            <Light on={!!h?.chaoxing_session} label="学习通会话" />
-            <Light on={!!h?.ms_authed} label="Microsoft 授权" />
-            <Light on={!!h?.db} label="本地数据库" />
-            <Link
-              href="/login"
-              className="mt-3 rounded-lg px-3 py-2 text-xs text-[var(--ink-dim)] transition-colors hover:bg-white/6 hover:text-[var(--ink)]"
-            >
-              登录 / 重新授权 →
-            </Link>
+      <div className="glass-panel flex h-full flex-col rounded-3xl p-5">
+        <div className="mb-8 px-1">
+          <div className="text-lg font-semibold tracking-wide">StudySync</div>
+          <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
+            学习任务自动同步
           </div>
         </div>
-      </LiquidGlass>
+        <nav className="flex flex-col gap-1">
+          {LINKS.map((l) => {
+            const active = path === l.href;
+            return (
+              <Link
+                key={l.href}
+                href={l.href}
+                className={`rounded-xl px-3 py-2 text-sm transition-all ${
+                  active
+                    ? "bg-[var(--accent)]/18 font-medium text-[var(--ink)] shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.35)]"
+                    : "text-[var(--ink-dim)] hover:bg-white/6 hover:text-[var(--ink)]"
+                }`}
+              >
+                {l.label}
+              </Link>
+            );
+          })}
+        </nav>
+        <div className="mt-auto flex flex-col gap-2 px-1 pt-6">
+          <ThemeToggle />
+          <div className="mt-2" />
+          <Light on={!!h?.chaoxing_session} label="学习通会话" />
+          <Light on={!!h?.ms_authed} label="Microsoft 授权" />
+          <Light on={!!h?.db} label="本地数据库" />
+          <Link
+            href="/login"
+            className="mt-3 rounded-lg px-3 py-2 text-xs text-[var(--ink-dim)] transition-colors hover:bg-white/6 hover:text-[var(--ink)]"
+          >
+            登录 / 重新授权
+          </Link>
+        </div>
+      </div>
     </aside>
   );
 }

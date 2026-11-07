@@ -22,7 +22,7 @@ export function StatusPill({ status }: { status: string }) {
   const label = STATUS_LABEL[status] ?? status;
   const tone =
     status === "synced" || status === "submitted" || status === "ended"
-      ? "text-[var(--pine)]"
+      ? "text-[var(--accent)]"
       : status === "manual_required" || status === "retry_exhausted"
         ? "text-[var(--c-quiz)]"
         : status === "withdrawn" || status === "ignored" || status === "superseded"
@@ -66,7 +66,7 @@ export function Btn({
 }) {
   const cls =
     tone === "primary"
-      ? "bg-[var(--pine)]/20 shadow-[inset_0_0_0_1px_rgba(76,175,142,.4)] hover:bg-[var(--pine)]/30"
+      ? "bg-[var(--accent)]/20 shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.4)] hover:bg-[var(--accent)]/30"
       : tone === "danger"
         ? "text-[var(--c-exam)] hover:bg-[var(--c-exam)]/12"
         : "text-[var(--ink-dim)] hover:bg-white/8 hover:text-[var(--ink)]";

@@ -78,6 +78,9 @@ class ChaoxingHTTP:
         for m in ANTISPIDER_MARKERS:
             if m in str(r.url) or (head and m in head):
                 raise AntiSpiderError(f"触发反爬验证页：{r.url}（按红线停止采集）")
+        # 登录流程自身（passport 域）豁免会话检查——登录页 URL 天然含登录标记
+        if "passport2.chaoxing.com" in str(r.url):
+            return r
         if r.status_code in (301, 302):
             return r
         for m in LOGIN_MARKERS:

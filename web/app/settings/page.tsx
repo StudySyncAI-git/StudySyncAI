@@ -73,7 +73,7 @@ export default function Settings() {
                 <button
                   onClick={() => setForm({ ...form, [f.key]: form[f.key] === "true" ? "false" : "true" })}
                   className={`h-6 w-11 rounded-full transition-colors ${
-                    form[f.key] === "true" ? "bg-[var(--pine)]/70" : "bg-white/12"}`}>
+                    form[f.key] === "true" ? "bg-[var(--accent)]/70" : "bg-white/12"}`}>
                   <span className={`block h-5 w-5 translate-x-0.5 rounded-full bg-white transition-transform ${
                     form[f.key] === "true" ? "translate-x-[22px]" : ""}`} />
                 </button>
@@ -93,7 +93,7 @@ export default function Settings() {
           ))}
           <div className="sm:col-span-2">
             <Btn tone="primary" onClick={save}>保存设置</Btn>
-            {msg && <span className="ml-3 text-xs text-[var(--pine)]">{msg}</span>}
+            {msg && <span className="ml-3 text-xs text-[var(--accent)]">{msg}</span>}
           </div>
         </div>
       </Section>
@@ -104,7 +104,7 @@ export default function Settings() {
             学习通扫码、Microsoft 授权、AIHubMix Key 的录入都在「登录 / 重新授权」页完成；
             一切密钥只存本机 Windows 凭据管理器，不落明文文件。
           </p>
-          <a href="/login" className="text-xs text-[var(--pine)] hover:underline">
+          <a href="/login" className="text-xs text-[var(--accent)] hover:underline">
             前往登录页
           </a>
         </div>

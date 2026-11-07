@@ -1,11 +1,8 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import { api, fmtDue, post } from "@/lib/api";
 import { Btn, Section, StatusPill, TypeBadge } from "@/components/ui";
-
-const LiquidGlass = dynamic(() => import("liquid-glass-react"), { ssr: false });
 
 interface Dash {
   courses: number;
@@ -22,8 +19,13 @@ interface Dash {
 export default function Dashboard() {
   const [d, setD] = useState<Dash | null>(null);
   const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
 
-  const load = useCallback(() => api<Dash>("/dashboard").then(setD).catch(() => {}), []);
+  const load = useCallback(
+    () => api<Dash>("/dashboard")
+      .then(setD)
+      .catch(() => setNote({ tone: "err", text: "无法连接本地服务——请确认后端已启动" })),
+    []);
   useEffect(() => {
     load();
     const t = setInterval(load, 20000);
@@ -32,7 +34,21 @@ export default function Dashboard() {
 
   const poll = async () => {
     setBusy(true);
-    await post("/poll").catch(() => {});
+    setNote(null);
+    const r = await post<Dash & { error?: string; message?: string }>("/poll").catch((e: Error) =>
+      ({ error: "request_failed", message: e.message } as never));
+    if (r?.error === "login_expired") {
+      setNote({ tone: "warn", text: "学习通会话已过期——请到「登录 / 重新授权」页扫码恢复" });
+    } else if (r?.error === "antispider") {
+      setNote({ tone: "warn", text: `触发学习通反爬验证，本轮已停止：${r.message ?? ""}（稍后会自动恢复）` });
+    } else if (r?.error === "request_failed") {
+      setNote({ tone: "err", text: `采集请求失败：${r.message ?? "网络异常"}` });
+    } else if (r?.ok) {
+      setNote({
+        tone: "ok",
+        text: `采集完成：${r.tasks} 条任务处理（新增 ${r.created} · 更新 ${r.updated} · 跳过 ${r.skipped}）· ${r.requests} 次请求 · ${r.elapsed_s}s`,
+      });
+    }
     await load();
     setBusy(false);
   };
@@ -41,52 +57,56 @@ export default function Dashboard() {
 
   return (
     <div>
-      {/* 签名时刻：今日焦点玻璃卡 */}
-      <div className="mb-8">
-        <LiquidGlass
-          displacementScale={64}
-          blurAmount={0.1}
-          saturation={150}
-          aberrationIntensity={2}
-          elasticity={0.35}
-          cornerRadius={26}
+      {note && (
+        <div
+          className={`mb-4 rounded-xl px-4 py-2.5 text-xs ${
+            note.tone === "ok"
+              ? "bg-[var(--accent)]/12 text-[var(--accent)]"
+              : note.tone === "warn"
+                ? "bg-[var(--c-quiz)]/12 text-[var(--c-quiz)]"
+                : "bg-[var(--c-exam)]/12 text-[var(--c-exam)]"
+          }`}
         >
-          <div className="flex flex-wrap items-end justify-between gap-6 p-8">
-            <div>
-              <div className="text-xs tracking-widest text-[var(--ink-dim)]">
-                正在进行的学习任务
-              </div>
-              <div className="mt-2 flex items-baseline gap-3">
-                <span className="tabular text-7xl font-semibold leading-none">
-                  {d ? active : "…"}
-                </span>
-                <span className="text-sm text-[var(--ink-dim)]">
-                  项待办在册
-                  {d && d.manual_queue > 0 && (
-                    <span className="text-[var(--c-quiz)]">
-                      （{d.manual_queue} 项待你确认）
-                    </span>
-                  )}
-                </span>
-              </div>
+          {note.text}
+        </div>
+      )}
+      {/* 签名时刻：今日焦点玻璃卡 */}
+      <div className="glass-panel mb-8 rounded-3xl p-8">
+        <div className="flex flex-wrap items-end justify-between gap-6">
+          <div>
+            <div className="text-xs tracking-widest text-[var(--ink-dim)]">
+              正在进行的学习任务
             </div>
-            <div className="flex gap-8">
-              {[
-                { n: d?.by_status.submitted ?? 0, l: "已提交" },
-                { n: d?.by_status.withdrawn ?? 0 + (d?.by_status.ended ?? 0), l: "已结束" },
-                { n: d?.sync_failed ?? 0, l: "同步失败" },
-              ].map((x, i) => (
-                <div key={i} className="text-center">
-                  <div className="tabular text-2xl font-medium">{x.n}</div>
-                  <div className="mt-1 text-[11px] text-[var(--ink-dim)]">{x.l}</div>
-                </div>
-              ))}
+            <div className="mt-2 flex items-baseline gap-3">
+              <span className="tabular text-7xl font-semibold leading-none">
+                {d ? active : "…"}
+              </span>
+              <span className="text-sm text-[var(--ink-dim)]">
+                项待办在册
+                {d && d.manual_queue > 0 && (
+                  <span className="text-[var(--c-quiz)]">
+                    （{d.manual_queue} 项待你确认）
+                  </span>
+                )}
+              </span>
             </div>
-            <Btn tone="primary" onClick={poll} disabled={busy}>
-              {busy ? "采集中…" : "立即采集一轮"}
-            </Btn>
           </div>
-        </LiquidGlass>
+          <div className="flex gap-8">
+            {[
+              { n: d?.by_status.submitted ?? 0, l: "已提交" },
+              { n: (d?.by_status.withdrawn ?? 0) + (d?.by_status.ended ?? 0), l: "已结束" },
+              { n: d?.sync_failed ?? 0, l: "同步失败" },
+            ].map((x, i) => (
+              <div key={i} className="text-center">
+                <div className="tabular text-2xl font-medium">{x.n}</div>
+                <div className="mt-1 text-[11px] text-[var(--ink-dim)]">{x.l}</div>
+              </div>
+            ))}
+          </div>
+          <Btn tone="primary" onClick={poll} disabled={busy}>
+            {busy ? "采集中…" : "立即采集一轮"}
+          </Btn>
+        </div>
       </div>
 
       <Section

@@ -73,7 +73,7 @@ export default function Tasks() {
                 <div className="truncate text-sm">
                   {t.url ? (
                     <a href={t.url} target="_blank" rel="noreferrer"
-                      className="hover:text-[var(--pine)] hover:underline">{t.title}</a>
+                      className="hover:text-[var(--accent)] hover:underline">{t.title}</a>
                   ) : t.title}
                 </div>
                 <div className="mt-0.5 text-xs text-[var(--ink-dim)]">{t.course || "—"}</div>

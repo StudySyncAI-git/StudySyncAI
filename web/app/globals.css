@@ -1,18 +1,64 @@
 @import "tailwindcss";
 
-/* ===== StudySync 设计 Token（docs/08-前端设计方向.md）===== */
+/* ===== StudySync 双主题 Token =====
+   暗色（默认）：#FF7CA2 樱粉 × #000000
+   亮色：#CCDDB0 鼠尾草绿 × #F28C87 珊瑚（html[data-theme=light]） */
 :root {
-  --bg-base: #0e1210;
-  --ink: #e9edea;
-  --ink-dim: #9aa8a0;
-  --pine: #4caf8e;
-  --c-homework: #4caf8e;
-  --c-exam: #e0705a;
-  --c-quiz: #d9a441;
-  --c-notice: #7a93b8;
-  --glass: rgba(22, 28, 25, 0.55);
-  --glass-line: rgba(255, 255, 255, 0.1);
-  --glass-lite: rgba(255, 255, 255, 0.05);
+  --bg-base: #000000;
+  --accent: #ff7ca2;
+  --accent-rgb: 255, 124, 162;
+  --ink: #f2f2f4;
+  --ink-dim: #8f8f96;
+  --c-homework: #ff7ca2;
+  --c-exam: #ff4d6d;
+  --c-quiz: #ffb86b;
+  --c-notice: #9aa5b1;
+  --glow1: #4d1a2c;
+  --glow2: #331020;
+  --glow3: #57203a;
+  --glow-op: 0.42;
+  --glass-grad: linear-gradient(150deg, rgba(30, 24, 28, 0.62), rgba(10, 10, 12, 0.5));
+  --glass-edge: rgba(255, 255, 255, 0.09);
+  --glass-highlight: rgba(255, 255, 255, 0.14);
+  --glass-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  --glass-sheen: linear-gradient(
+    115deg,
+    rgba(var(--accent-rgb), 0.07) 0%,
+    rgba(255, 255, 255, 0.05) 14%,
+    transparent 32%
+  );
+  --glass-lite-bg: rgba(255, 255, 255, 0.05);
+  --glass-fallback: rgba(18, 16, 18, 0.92);
+  --scrollbar: rgba(var(--accent-rgb), 0.25);
+}
+
+html[data-theme="light"] {
+  --bg-base: #ccddb0;
+  --accent: #f28c87;
+  --accent-rgb: 242, 140, 135;
+  --ink: #23281e;
+  --ink-dim: #5d6653;
+  --c-homework: #f28c87;
+  --c-exam: #d94f4f;
+  --c-quiz: #b06f14;
+  --c-notice: #6f8290;
+  --glow1: #f4b8ac;
+  --glow2: #9fbe7d;
+  --glow3: #f6cdc4;
+  --glow-op: 0.5;
+  --glass-grad: linear-gradient(150deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.36));
+  --glass-edge: rgba(255, 255, 255, 0.65);
+  --glass-highlight: rgba(255, 255, 255, 0.8);
+  --glass-shadow: 0 12px 32px rgba(63, 79, 48, 0.18);
+  --glass-sheen: linear-gradient(
+    115deg,
+    rgba(var(--accent-rgb), 0.1) 0%,
+    rgba(255, 255, 255, 0.32) 14%,
+    transparent 32%
+  );
+  --glass-lite-bg: rgba(255, 255, 255, 0.4);
+  --glass-fallback: rgba(240, 244, 230, 0.95);
+  --scrollbar: rgba(var(--accent-rgb), 0.35);
 }
 
 html,
@@ -23,13 +69,14 @@ body {
   min-height: 100vh;
 }
 
-/* 极光背景：三团缓慢漂移的光斑（玻璃的世界） */
+/* 极光背景：主题光斑缓慢漂移（玻璃需要可折射的内容） */
 .aurora {
   position: fixed;
   inset: 0;
   z-index: -1;
   overflow: hidden;
   background: var(--bg-base);
+  transition: background 0.5s;
 }
 .aurora::before,
 .aurora::after {
@@ -39,16 +86,17 @@ body {
   height: 46vw;
   border-radius: 50%;
   filter: blur(90px);
-  opacity: 0.5;
+  opacity: var(--glow-op);
+  transition: background 0.5s;
 }
 .aurora::before {
-  background: radial-gradient(circle, #16302a, transparent 65%);
+  background: radial-gradient(circle, var(--glow1), transparent 65%);
   top: -12vw;
   left: -8vw;
   animation: drift1 26s ease-in-out infinite alternate;
 }
 .aurora::after {
-  background: radial-gradient(circle, #1b2440, transparent 65%);
+  background: radial-gradient(circle, var(--glow2), transparent 65%);
   bottom: -14vw;
   right: -10vw;
   animation: drift2 32s ease-in-out infinite alternate;
@@ -59,8 +107,8 @@ body {
   height: 30vw;
   border-radius: 50%;
   filter: blur(80px);
-  opacity: 0.35;
-  background: radial-gradient(circle, #2a2030, transparent 65%);
+  opacity: var(--glow-op);
+  background: radial-gradient(circle, var(--glow3), transparent 65%);
   top: 30%;
   left: 40%;
   animation: drift1 40s ease-in-out infinite alternate-reverse;
@@ -78,18 +126,32 @@ body {
 
 /* 轻玻璃（列表行/次级面板）：纯 CSS，性能优先 */
 .glass-lite {
-  background: var(--glass-lite);
-  border: 1px solid var(--glass-line);
+  background: var(--glass-lite-bg);
+  border: 1px solid var(--glass-edge);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
 
-/* 结构玻璃（LiquidGlass 组件的容器底） */
+/* 结构玻璃：磨砂 + 顶边高光 + 主题光泽斜切 */
 .glass-panel {
-  background: var(--glass);
-  border: 1px solid var(--glass-line);
-  backdrop-filter: blur(24px) saturate(140%);
-  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  position: relative;
+  background: var(--glass-grad);
+  border: 1px solid var(--glass-edge);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150());
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.04),
+    var(--glass-shadow);
+  transition: background 0.4s, border-color 0.4s;
+}
+.glass-panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--glass-sheen);
 }
 
 .tabular {
@@ -100,7 +162,7 @@ body {
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass-lite,
   .glass-panel {
-    background: rgba(20, 26, 23, 0.92);
+    background: var(--glass-fallback);
   }
 }
 
@@ -118,6 +180,11 @@ body {
   height: 8px;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--scrollbar);
   border-radius: 4px;
+}
+
+/* 工具类修正：Tailwind 默认无 w-88 */
+.w-88 {
+  width: 22rem;
 }
