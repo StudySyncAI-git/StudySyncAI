@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, fmtDue, post } from "@/lib/api";
 import { Btn, CheckCircle, Section, StatusPill, TypeBadge } from "@/components/ui";
+import { AddTaskButton } from "@/components/add-task";
 
 interface Dash {
   courses: number;
@@ -103,9 +104,12 @@ export default function Dashboard() {
               </div>
             ))}
           </div>
-          <Btn tone="primary" onClick={poll} disabled={busy}>
-            {busy ? "采集中…" : "立即采集一轮"}
-          </Btn>
+          <div className="flex gap-2">
+            <AddTaskButton onDone={load} />
+            <Btn tone="primary" onClick={poll} disabled={busy}>
+              {busy ? "采集中…" : "立即采集一轮"}
+            </Btn>
+          </div>
         </div>
       </div>
 
