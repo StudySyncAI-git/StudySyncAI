@@ -29,6 +29,7 @@ class CanonicalTask(BaseModel):
     url: str | None = None
     publish_at: datetime | None = None      # 一律 aware UTC
     due_at: datetime | None = None          # 作业/测验截止；考试取开考时间
+    exam_start_at: datetime | None = None   # 考试开考时间
     exam_end_at: datetime | None = None
     importance: Literal["high", "normal", "low"] = "normal"
     raw_payload: dict[str, Any] = Field(default_factory=dict)

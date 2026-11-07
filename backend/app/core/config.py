@@ -28,6 +28,15 @@ class Settings(BaseSettings):
     port: int = 8710
     log_level: str = "INFO"
 
+    # 轮询（V0.2）
+    poll_enabled: bool = False
+    poll_interval_minutes: int = 10
+    poll_interval_night_minutes: int = 30
+    quiet_start: int = 0      # 夜间静默窗口起（时，含）
+    quiet_end: int = 6        # 夜间静默窗口止（时，不含）
+    notice_pages: int = 1     # 每轮通知拉取页数（20 条/页）
+    http_min_interval: float = 2.0
+
     # 本地数据目录（数据库、资料库等）
     @property
     def data_dir(self) -> Path:

@@ -1,0 +1,103 @@
+"""学习通 HTTP 客户端：限速、反爬即停、登录态检测、Cookie 持久化（keyring）。
+
+风控姿态（风险登记册 R2 缓解措施的全部实装点）：
+  - 每请求最小间隔（默认 2s，可配置）
+  - 固定与真实浏览器一致的 UA
+  - 响应含反爬验证页特征 → 立即抛 AntiSpiderError（红线：不绕过）
+  - 响应跳登录页 → LoginExpiredError（红线：不自动重登）
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+
+import httpx
+
+from app.core import security
+from app.providers.base import AntiSpiderError, LoginExpiredError
+
+log = logging.getLogger("cx.client")
+
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+
+LOGIN_MARKERS = ("passport2.chaoxing.com/login", "用户登录")
+ANTISPIDER_MARKERS = ("antispiderShowVerify", "processVerify.ac")
+
+PASSPORT = "https://passport2.chaoxing.com"
+BASE = "https://i.chaoxing.com/base"
+
+
+class ChaoxingHTTP:
+    def __init__(self, min_interval: float = 2.0, timeout: float = 20.0) -> None:
+        self.min_interval = min_interval
+        self.timeout = timeout
+        self._client = httpx.Client(
+            headers={"User-Agent": UA, "Referer": f"{PASSPORT}/login"},
+            timeout=timeout, follow_redirects=True)
+        self._last_request = 0.0
+        self.request_count = 0
+        self._load_cookies()
+
+    # ---------------- Cookie 持久化 ----------------
+
+    def _load_cookies(self) -> None:
+        raw = security.get_secret(security.K_CX_COOKIES)
+        if raw:
+            try:
+                for k, v in json.loads(raw).items():
+                    self._client.cookies.set(k, v, domain=".chaoxing.com")
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+    def save_cookies(self) -> int:
+        jar = {c.name: c.value for c in self._client.cookies.jar}
+        security.set_secret(security.K_CX_COOKIES, json.dumps(jar))
+        return len(jar)
+
+    def clear_cookies(self) -> None:
+        security.delete_secret(security.K_CX_COOKIES)
+        self._client.cookies.clear()
+
+    def has_session(self) -> bool:
+        return any(c.name in ("UID", "vc3", "_uid") for c in self._client.cookies.jar)
+
+    # ---------------- 请求出口（统一风控检查） ----------------
+
+    def _throttle(self) -> None:
+        wait = self.min_interval - (time.time() - self._last_request)
+        if wait > 0:
+            time.sleep(wait)
+        self._last_request = time.time()
+        self.request_count += 1
+
+    def _guard(self, r: httpx.Response) -> httpx.Response:
+        head = r.text[:4000] if "html" in r.headers.get("content-type", "").lower() \
+            or not r.headers.get("content-type") else ""
+        for m in ANTISPIDER_MARKERS:
+            if m in str(r.url) or (head and m in head):
+                raise AntiSpiderError(f"触发反爬验证页：{r.url}（按红线停止采集）")
+        if r.status_code in (301, 302):
+            return r
+        for m in LOGIN_MARKERS:
+            if m in str(r.url):
+                raise LoginExpiredError("学习通会话已过期，请重新扫码登录")
+            if head and "passport2.chaoxing.com" in head and m in head:
+                raise LoginExpiredError("学习通会话已过期，请重新扫码登录")
+        return r
+
+    def get(self, url: str, **kw) -> httpx.Response:
+        self._throttle()
+        return self._guard(self._client.get(url, **kw))
+
+    def post(self, url: str, **kw) -> httpx.Response:
+        self._throttle()
+        return self._guard(self._client.post(url, **kw))
+
+    # ---------------- 会话探活 ----------------
+
+    def is_healthy(self) -> bool:
+        """轻量探活：个人空间 base 页可访问且未跳登录。"""
+        r = self.get(BASE)
+        return not any(m in str(r.url) or m in r.text[:4000] for m in LOGIN_MARKERS)

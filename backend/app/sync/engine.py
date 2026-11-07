@@ -82,7 +82,7 @@ class SyncResult:
 
 
 class SyncEngine:
-    def __init__(self, db: Session, graph: GraphClient, list_name: str) -> None:
+    def __init__(self, db: Session, graph: GraphClient | None, list_name: str) -> None:
         self.db = db
         self.graph = graph
         self.list_name = list_name
@@ -91,15 +91,49 @@ class SyncEngine:
     @property
     def list_id(self) -> str:
         if not self._list_id:
+            if self.graph is None:
+                raise RuntimeError("graph 未连接（仅入库模式）")
             self._list_id = self.graph.ensure_list(self.list_name)
         return self._list_id
 
     # ---------------- 入口 ----------------
 
-    def push(self, course: CanonicalCourse, task: CanonicalTask) -> SyncResult:
-        course_row = self._upsert_course(course)
+    def push(self, course: CanonicalCourse, task: CanonicalTask,
+             allow_sync: bool = True) -> SyncResult:
+        course_row = self.upsert_course(course)
         st = self._upsert_source_task(course_row.id, task)
 
+        # 跨源去重（FR-3.6 最小实现）：通知源与考试列表源可能描述同一考试
+        # （同课程+同标题）。确定性规则：examlist（弱源，无课程信息）永远让位；
+        # 两个同强源同标题 → 先到者胜（新来的让位，对应老师重发场景）。
+        # V0.4 升级为模糊判重（时间窗重叠度）。
+        if task.item_type in ("homework", "exam", "quiz"):
+            dup = self.db.execute(select(SourceTask).where(
+                SourceTask.course_id == course_row.id,
+                SourceTask.title == task.title,
+                SourceTask.item_type.in_(["homework", "exam", "quiz"]),
+                SourceTask.provider_item_id != task.provider_item_id,
+                SourceTask.status != "superseded",
+                SourceTask.id != st.id)).scalar_one_or_none()
+            if dup is not None:
+                i_am_weak = task.provider_item_id.startswith("examlist:")
+                dup_is_weak = dup.provider_item_id.startswith("examlist:")
+                if i_am_weak or not dup_is_weak:
+                    st.status = "superseded"
+                    self.db.commit()
+                    return SyncResult("skipped", st.id,
+                                      f"与既有任务重复（{dup.provider_item_id[:24]}）")
+                dup.status = "superseded"   # 对方是弱源，让对方让位
+                self.db.commit()
+
+        if self.graph is None:
+            st.status = "recorded"
+            self.db.commit()
+            return SyncResult("recorded", st.id, "仅入库（未连接 To Do）")
+        if not allow_sync:
+            st.status = "course_disabled"
+            self.db.commit()
+            return SyncResult("skipped", st.id, "课程同步已关闭")
         if task.item_type == "notice":
             st.status = "ignored"
             self.db.commit()
@@ -119,7 +153,7 @@ class SyncEngine:
 
     # ---------------- 内部 ----------------
 
-    def _upsert_course(self, c: CanonicalCourse) -> Course:
+    def upsert_course(self, c: CanonicalCourse) -> Course:
         row = self.db.execute(select(Course).where(
             Course.provider == c.provider,
             Course.provider_course_id == c.provider_course_id,

@@ -1,0 +1,64 @@
+"""考试列表采集（接口清单 §3.3：字段质量最高，含年份时间窗/时长/状态）。"""
+from __future__ import annotations
+
+import hashlib
+import html as html_mod
+import logging
+import re
+
+from app.providers.chaoxing.client import ChaoxingHTTP
+from app.providers.chaoxing.mapper import bj_to_utc
+from app.schemas.canonical import CanonicalTask
+
+URL_EXAMLIST = "https://mooc1-api.chaoxing.com/exam-ans/exam/test/examcode/examlist"
+
+log = logging.getLogger("cx.exams")
+
+# 名称含这些词归为「测验」而非「考试」（PRD FR-1.7）
+_QUIZ_WORDS = ("章测", "小测", "测验", "随堂练")
+
+
+def parse_exam_rows(html: str) -> list[list[str]]:
+    rows = []
+    for row in re.findall(r'<tr[^>]*class="dataTr"[^>]*>([\s\S]*?)</tr>', html):
+        tds = [html_mod.unescape(re.sub(r"<[^>]+>", "", td)).strip()
+               for td in re.findall(r"<td[^>]*>([\s\S]*?)</td>", row)]
+        if len(tds) >= 9:
+            rows.append(tds)
+    return rows
+
+
+def row_to_task(row: list[str]) -> CanonicalTask | None:
+    """考试表行 → CanonicalTask。
+
+    实测列序：[序号, 名称, '2026-11-06 18:00 至 2026-11-08 23:59', 时长分, 状态,
+              提交状态, 分数?, 来源, 操作]
+    该接口无稳定业务 ID → 以「名称+时间窗」哈希作 provider_item_id。
+    """
+    if len(row) < 9:
+        return None
+    name = row[1].strip()
+    m = re.search(r"(\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)\s*至\s*"
+                  r"(\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)", row[2])
+    if not name or not m:
+        return None
+    start, end = bj_to_utc(m.group(1)), bj_to_utc(m.group(2))
+    item_type = "quiz" if any(w in name for w in _QUIZ_WORDS) else "exam"
+    status = row[4].strip()
+    provider_item_id = "examlist:" + hashlib.sha1(
+        f"{name}|{m.group(1)}|{m.group(2)}".encode()).hexdigest()[:16]
+    return CanonicalTask(
+        provider="chaoxing", provider_course_id="", clazz_id="",
+        item_type=item_type, provider_item_id=provider_item_id,
+        title=name,
+        description=f"{row[3]}分钟 | 状态：{status} | 提交：{row[5]}",
+        due_at=start, exam_start_at=start, exam_end_at=end,
+        importance="normal" if item_type == "quiz" else "high",
+        raw_payload={"row": row})
+
+
+def fetch_exams(http: ChaoxingHTTP) -> list[CanonicalTask]:
+    r = http.get(URL_EXAMLIST)
+    tasks = [t for t in (row_to_task(row) for row in parse_exam_rows(r.text)) if t]
+    log.info("考试列表：%d 条", len(tasks))
+    return tasks

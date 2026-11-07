@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.db import make_engine
 from app.models import Base
+from app.scheduler import start_scheduler
 
 
 @asynccontextmanager
@@ -17,8 +18,13 @@ async def lifespan(_: FastAPI):
     s = get_settings()
     setup_logging(s.log_level)
     Base.metadata.create_all(make_engine())  # 开发期兜底；正式迁移走 alembic
-    yield
+    sched = start_scheduler()
+    try:
+        yield
+    finally:
+        if sched:
+            sched.shutdown(wait=False)
 
 
-app = FastAPI(title="StudySync AI", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="StudySync AI", version="0.2.0", lifespan=lifespan)
 app.include_router(router)

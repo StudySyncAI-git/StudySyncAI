@@ -13,6 +13,7 @@ dependencies = [
     "pywin32>=306; sys_platform == 'win32'",
     "pydantic>=2.8",
     "pydantic-settings>=2.4",
+    "apscheduler>=3.10,<4",
 ]
 
 [project.optional-dependencies]

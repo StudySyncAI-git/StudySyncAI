@@ -31,3 +31,16 @@ def dashboard() -> dict:
         "sync_failed": db.scalar(
             select(func.count(SyncRecord.id)).where(SyncRecord.status == "failed")) or 0,
     }
+
+
+@router.post("/poll")
+def trigger_poll() -> dict:
+    """手动触发一轮采集（与调度器同一管线）。"""
+    import time
+
+    from app.sync.pipeline import poll_once
+
+    t0 = time.time()
+    stats = poll_once(make_session(), get_settings())
+    stats["elapsed_s"] = round(time.time() - t0, 1)
+    return stats

@@ -1,9 +1,11 @@
-"""StudySync AI CLI（V0.1）。
+"""StudySync AI CLI（V0.2）。
 
 用法：
   python -m app.cli init                 # 建库（alembic 迁移）
   python -m app.cli auth-microsoft       # 设备码流授权（token 入 keyring）
+  python -m app.cli login-chaoxing       # 学习通扫码登录（Cookie 入 keyring）
   python -m app.cli demo-push [--bump]   # MockProvider → To Do 全链路演示
+  python -m app.cli poll [--no-push]     # 单轮采集（默认同步 To Do；--no-push 仅入库）
   python -m app.cli status               # 数据库与授权状态
 """
 from __future__ import annotations
@@ -68,6 +70,8 @@ def cmd_status() -> int:
     db = make_session()
     _out(f"MS_CLIENT_ID: {'已配置' if s.ms_client_id else '未配置（.env）'}")
     _out(f"Microsoft 授权: {'已授权' if g.has_refresh_token() else '未授权'}")
+    from app.providers.chaoxing.client import ChaoxingHTTP
+    _out(f"学习通会话: {'已登录' if ChaoxingHTTP().has_session() else '未登录（login-chaoxing）'}")
     if not s.db_path.exists():
         _out("数据库: 未初始化（先运行 init）")
         return 0
@@ -97,6 +101,43 @@ def cmd_demo_push(bump: bool = False) -> int:
     return 0 if "error" not in stats else 1
 
 
+def cmd_login_chaoxing() -> int:
+    from app.providers.chaoxing import ChaoxingProvider
+    from app.providers.chaoxing.client import ChaoxingHTTP
+
+    s = get_settings()
+    provider = ChaoxingProvider(ChaoxingHTTP(min_interval=s.http_min_interval))
+
+    def on_qr(qr) -> None:
+        qr_path = s.data_dir / "chaoxing_qr.png"
+        qr_path.write_bytes(qr.png)
+        _out(f"[QR] 二维码已保存：{qr_path}（请用学习通 App 扫码并确认）")
+
+    def on_status(msg: str) -> None:
+        _out(f"  .. {msg}")
+
+    if provider.login(on_qr=on_qr, on_status=on_status):
+        _out("[OK] 学习通会话已保存（Windows 凭据管理器）")
+        return 0
+    _out("[FAIL] 登录未完成")
+    return 1
+
+
+def cmd_poll(no_push: bool = False) -> int:
+    from app.sync.pipeline import poll_once
+
+    s = get_settings()
+    stats = poll_once(make_session(), s, push_to_todo=not no_push)
+    for k, v in stats.items():
+        _out(f"  {k:>10}: {v}")
+    if stats.get("error") == "login_expired":
+        _out("[TIP] 学习通会话过期：python -m app.cli login-chaoxing 重新扫码")
+        return 1
+    if stats.get("error"):
+        return 1
+    return 0
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -116,6 +157,10 @@ def main() -> int:
         return cmd_status()
     if cmd == "demo-push":
         return cmd_demo_push(bump="--bump" in args)
+    if cmd == "login-chaoxing":
+        return cmd_login_chaoxing()
+    if cmd == "poll":
+        return cmd_poll(no_push="--no-push" in args)
     _out(f"未知命令: {cmd}\n{__doc__}")
     return 2
 
