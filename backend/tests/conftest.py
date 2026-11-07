@@ -18,26 +18,41 @@ def db():
 
 
 class FakeGraph:
-    """记录 create/update 调用的假 Graph 客户端。"""
+    """记录 create/update/delete 调用的假 Graph 客户端（支持故障注入）。"""
 
     def __init__(self):
         self.created: list[tuple[str, dict]] = []
         self.updated: list[tuple[str, dict]] = []
+        self.deleted: list[str] = []
         self.tasks: dict[str, dict] = {}
+        self.fail_next = False
 
     def ensure_list(self, name: str) -> str:
         return "list-1"
 
     def create_task(self, list_id: str, payload: dict) -> dict:
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("模拟网络故障")
         tid = f"t{len(self.created) + 1}"
         self.created.append((tid, payload))
-        self.tasks[tid] = dict(payload)
+        self.tasks[tid] = dict(payload, status="notStarted", id=tid)
         return {"id": tid, "@odata.etag": f"e{len(self.created)}"}
 
     def update_task(self, list_id: str, task_id: str, patch: dict) -> dict:
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("模拟网络故障")
         self.updated.append((task_id, patch))
         self.tasks[task_id].update(patch)
         return {"id": task_id, "@odata.etag": "e-upd"}
+
+    def delete_task(self, list_id: str, task_id: str) -> None:
+        self.deleted.append(task_id)
+        self.tasks.pop(task_id, None)
+
+    def list_tasks(self, list_id: str) -> list[dict]:
+        return list(self.tasks.values())
 
 
 @pytest.fixture

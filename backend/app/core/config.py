@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     notice_pages: int = 1     # 每轮通知拉取页数（20 条/页）
     http_min_interval: float = 2.0
 
+    # 同步引擎（V0.4）
+    withdrawn_strategy: str = "mark_completed"  # mark_completed / delete_todo / keep
+    respect_remote_deletes: bool = True         # 用户在 To Do 手动删除 → 尊重，不复活
+    reconcile_enabled: bool = True
+
     # 本地数据目录（数据库、资料库等）
     @property
     def data_dir(self) -> Path:

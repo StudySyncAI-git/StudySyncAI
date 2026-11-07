@@ -42,6 +42,46 @@ def poll_job(push_to_todo: bool = True) -> dict | None:
     return stats
 
 
+def retry_job() -> dict | None:
+    """到期失败记录的重试（退避由引擎管理）。"""
+    from app.sync.engine import SyncEngine
+    from app.sync.graph_client import GraphClient
+
+    s = get_settings()
+    g = GraphClient(s)
+    if not g.has_refresh_token():
+        return None
+    try:
+        engine = SyncEngine(make_session(), g, s.todo_list_name)
+        stats = engine.retry_failed()
+        if stats.get("retried"):
+            log.info("重试队列：%s", stats)
+        return stats
+    except Exception:
+        log.exception("重试任务异常（不中断调度器）")
+        return None
+
+
+def reconcile_job(mode: str = "delta") -> dict | None:
+    """对端对账：delta 每小时 / full 每日一次。"""
+    from app.sync.engine import SyncEngine
+    from app.sync.graph_client import GraphClient
+
+    s = get_settings()
+    g = GraphClient(s)
+    if not g.has_refresh_token():
+        return None
+    try:
+        engine = SyncEngine(make_session(), g, s.todo_list_name)
+        stats = engine.reconcile(mode=mode)
+        if stats.get("deleted") or stats.get("completed"):
+            log.info("对账（%s）：%s", mode, stats)
+        return stats
+    except Exception:
+        log.exception("对账任务异常（不中断调度器）")
+        return None
+
+
 def start_scheduler() -> BackgroundScheduler | None:
     s = get_settings()
     if not s.poll_enabled:
@@ -52,8 +92,19 @@ def start_scheduler() -> BackgroundScheduler | None:
         poll_job, "interval", minutes=s.poll_interval_minutes, jitter=30,
         max_instances=1, coalesce=True, next_run_time=datetime.now(),
         id="poll", name="chaoxing-poll")
+    sched.add_job(
+        retry_job, "interval", seconds=60, max_instances=1, coalesce=True,
+        id="retry", name="sync-retry")
+    if s.reconcile_enabled:
+        sched.add_job(
+            reconcile_job, "interval", hours=1, max_instances=1, coalesce=True,
+            kwargs={"mode": "delta"}, id="reconcile-delta", name="reconcile-delta")
+        sched.add_job(
+            reconcile_job, "cron", hour=4, minute=30, kwargs={"mode": "full"},
+            id="reconcile-full", name="reconcile-full")
     sched.start()
-    log.info("调度器已启动：每 %d 分钟（±30s 抖动），夜间 %d-%d 点降频为 %d 分钟",
+    log.info("调度器已启动：poll=%dmin(±30s) / retry=60s / reconcile=1h(delta)+每日04:30(full)，"
+             "夜间 %d-%d 点降频为 %d 分钟",
              s.poll_interval_minutes, s.quiet_start, s.quiet_end,
              s.poll_interval_night_minutes)
     return sched

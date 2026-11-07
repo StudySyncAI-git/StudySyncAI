@@ -198,6 +198,17 @@ def cmd_parse_reject(st_id: int) -> int:
     return 0
 
 
+def cmd_serve() -> int:
+    """前台运行完整服务：API + 调度器（.env 里 POLL_ENABLED=1 后自动轮询）。"""
+    import uvicorn
+
+    s = get_settings()
+    _out(f"[SERVE] http://{s.host}:{s.port}（Ctrl+C 退出）")
+    uvicorn.run("app.main:app", host=s.host, port=s.port,
+                log_level=s.log_level.lower())
+    return 0
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -235,6 +246,8 @@ def main() -> int:
         except (IndexError, ValueError):
             _out("用法: parse-reject <id>")
             return 2
+    if cmd == "serve":
+        return cmd_serve()
     _out(f"未知命令: {cmd}\n{__doc__}")
     return 2
 

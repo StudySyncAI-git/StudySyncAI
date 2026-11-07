@@ -29,6 +29,9 @@ log = logging.getLogger("sync.engine")
 PREFIX = {"homework": "[作业] ", "exam": "[考试] ", "quiz": "[测验] ",
           "notice": "[通知] ", "important_notice": "[通知] "}
 
+# 失败退避（分钟）：第 1~5 次重试的间隔；超过次数转 retry_exhausted
+RETRY_BACKOFF_MIN = [1, 5, 15, 60, 360]
+
 
 def content_hash(t: CanonicalTask) -> str:
     blob = json.dumps(t.semantic_dict(), ensure_ascii=False, sort_keys=True)
@@ -254,6 +257,163 @@ class SyncEngine:
         self.db.commit()
         return SyncResult("skipped", st_id, "已人工驳回")
 
+    # ---------------- 撤回 / 自然结束 ----------------
+
+    def handle_withdrawn(self, st: SourceTask, strategy: str) -> SyncResult:
+        """老师撤回任务 → 按策略处理 To Do 端（默认标记完成并加 [已撤回] 标注）。"""
+        course = self.db.get(Course, st.course_id)
+        mapping = self.db.execute(select(TodoTask).where(
+            TodoTask.source_task_id == st.id)).scalar_one_or_none()
+        detail = "无映射，仅改状态"
+        if mapping is not None and self.graph is not None:
+            try:
+                if strategy == "delete_todo":
+                    self.graph.delete_task(mapping.ms_list_id, mapping.ms_task_id)
+                    mapping.remote_status, detail = "deleted", "已删除 To Do 任务"
+                elif strategy != "keep":
+                    title = f"{PREFIX.get(st.item_type, '')}{course.name}：{st.title} [已撤回]"
+                    self.graph.update_task(mapping.ms_list_id, mapping.ms_task_id, {
+                        "title": title[:255], "status": "completed",
+                        "isReminderOn": False})
+                    mapping.remote_status, detail = "completed", "已标记完成 [已撤回]"
+                else:
+                    detail = "策略=保留不动"
+                mapping.status = "withdrawn"
+            except GraphError as e:
+                self._record(st.id, "delete" if strategy == "delete_todo" else "complete",
+                             "failed", f"{st.id}:withdrawn", error=str(e))
+                self.db.commit()
+                return SyncResult("error", st.id, str(e))
+        if mapping is not None:
+            self._record(st.id, "complete" if strategy != "delete_todo" else "delete",
+                         "success", f"{st.id}:withdrawn")
+        st.status = "withdrawn"
+        self.db.commit()
+        log.info("withdrawn: %s（%s）", st.title, detail)
+        return SyncResult("skipped", st.id, f"任务撤回：{detail}")
+
+    def close_ended(self, st: SourceTask) -> SyncResult:
+        """考试/测验自然结束（时间已过且从列表消失）→ 静默标记完成，不加撤回标注。"""
+        mapping = self.db.execute(select(TodoTask).where(
+            TodoTask.source_task_id == st.id)).scalar_one_or_none()
+        if mapping is not None and self.graph is not None:
+            try:
+                if mapping.remote_status == "active":
+                    self.graph.update_task(mapping.ms_list_id, mapping.ms_task_id,
+                                           {"status": "completed", "isReminderOn": False})
+                mapping.remote_status = "completed"
+            except GraphError as e:
+                return SyncResult("error", st.id, str(e))
+        st.status = "ended"
+        self.db.commit()
+        return SyncResult("skipped", st.id, "已结束，标记完成")
+
+    # ---------------- 失败重试 ----------------
+
+    def retry_failed(self) -> dict:
+        """重试到期的失败记录：从 raw_json 重建任务走 push 路径（幂等安全）。"""
+        stats = {"retried": 0, "resolved": 0, "exhausted": 0}
+        now = utcnow()
+        from datetime import timedelta
+        recs = self.db.scalars(select(SyncRecord).where(
+            SyncRecord.status == "failed",
+            SyncRecord.next_retry_at.is_not(None),
+            SyncRecord.next_retry_at <= now)).all()
+        for rec in recs:
+            st = self.db.get(SourceTask, rec.source_task_id)
+            if st is None or st.status in ("ignored", "superseded", "withdrawn",
+                                           "ended", "manual_required",
+                                           "course_disabled", "retry_exhausted"):
+                rec.status, rec.next_retry_at = "resolved", None
+                self.db.commit()
+                continue
+            try:
+                data = json.loads(st.raw_json) if st.raw_json else {}
+                task = CanonicalTask.model_validate(data)
+            except Exception:
+                rec.status, rec.next_retry_at = "resolved", None
+                self.db.commit()
+                continue
+            course_row = self.db.get(Course, st.course_id)
+            if course_row is None:
+                rec.status, rec.next_retry_at = "resolved", None
+                self.db.commit()
+                continue
+            course = CanonicalCourse(
+                provider=course_row.provider,
+                provider_course_id=course_row.provider_course_id,
+                clazz_id=course_row.clazz_id, name=course_row.name,
+                teacher=course_row.teacher)
+            stats["retried"] += 1
+            r = self.push(course, task)
+            if r.action == "error":
+                # push 失败路径已在 _record 中 attempt+=1；安排下次退避或转人工
+                rec.next_retry_at = None
+                if rec.attempt > len(RETRY_BACKOFF_MIN):
+                    st.status = "retry_exhausted"
+                    stats["exhausted"] += 1
+                    log.error("重试超限转人工: %s", st.title)
+                else:
+                    rec.next_retry_at = utcnow() + timedelta(
+                        minutes=RETRY_BACKOFF_MIN[min(rec.attempt - 1,
+                                                      len(RETRY_BACKOFF_MIN) - 1)])
+            else:
+                rec.status, rec.next_retry_at = "resolved", None
+                if st.status == "synced":
+                    stats["resolved"] += 1
+            self.db.commit()
+        return stats
+
+    # ---------------- 对端对账 ----------------
+
+    def reconcile(self, mode: str = "delta") -> dict:
+        """与 To Do 对账：发现对端删除/完成 → 更新映射状态，尊重用户操作（不复活）。
+
+        mode=delta 用 Graph delta query（增量）；mode=full 全量拉取比对（每日兜底）。
+        """
+        stats = {"checked": 0, "deleted": 0, "completed": 0}
+        if self.graph is None:
+            return stats
+        list_id = self.list_id
+        if mode == "delta":
+            link_row = self.db.get(UserSetting, "ms_delta_link")
+            items, new_link = self.graph.tasks_delta(
+                list_id, link_row.value if link_row else None)
+            if new_link:
+                self.db.merge(UserSetting(key="ms_delta_link", value=new_link,
+                                          updated_at=utcnow()))
+        else:
+            items = self.graph.list_tasks(list_id)
+        stats["checked"] = len(items)
+        by_remote = {}
+        for it in items:
+            if "@removed" in it:
+                by_remote[it["id"]] = "deleted"
+            elif it.get("status") == "completed":
+                by_remote[it["id"]] = "completed"
+            else:
+                by_remote[it["id"]] = "active"
+        for m in self.db.scalars(select(TodoTask).where(
+                TodoTask.ms_list_id == list_id,
+                TodoTask.remote_status == "active")).all():
+            state = by_remote.get(m.ms_task_id)
+            if state in ("deleted", "completed"):
+                m.remote_status = state
+                m.status = "orphaned" if state == "deleted" else m.status
+                stats[state] += 1
+                log.info("对账：%s 在对端被%s（尊重用户操作）",
+                         m.ms_task_id[:16], "删除" if state == "deleted" else "完成")
+        # full 模式额外检查：映射声称存在但全量列表里没有 → 视为已删除
+        if mode == "full":
+            for m in self.db.scalars(select(TodoTask).where(
+                    TodoTask.ms_list_id == list_id,
+                    TodoTask.remote_status == "active")).all():
+                if m.ms_task_id not in by_remote:
+                    m.remote_status, m.status = "deleted", "orphaned"
+                    stats["deleted"] += 1
+        self.db.commit()
+        return stats
+
     # ---------------- 内部 ----------------
 
     def upsert_course(self, c: CanonicalCourse) -> Course:
@@ -333,12 +493,17 @@ class SyncEngine:
 
     def _record(self, source_task_id: int, action: str, status: str, key: str,
                 error: str = "", etag: str = "") -> None:
+        from datetime import timedelta
         existing = self.db.execute(select(SyncRecord).where(
             SyncRecord.idempotency_key == key)).scalar_one_or_none()
         if existing:
             existing.status, existing.error = status, error
             existing.attempt += 1
+            rec = existing
         else:
-            self.db.add(SyncRecord(source_task_id=source_task_id, action=action,
-                                   status=status, idempotency_key=key,
-                                   error=error, graph_etag=etag))
+            rec = SyncRecord(source_task_id=source_task_id, action=action,
+                             status=status, idempotency_key=key,
+                             error=error, graph_etag=etag, attempt=1)
+            self.db.add(rec)
+        if status == "failed":  # 退避：首次失败 1 分钟后可重试
+            rec.next_retry_at = utcnow() + timedelta(minutes=RETRY_BACKOFF_MIN[0])

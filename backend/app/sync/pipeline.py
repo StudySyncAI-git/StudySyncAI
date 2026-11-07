@@ -124,7 +124,8 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         for c in course_list:
             engine.upsert_course(c)
         stats["courses"] = len(course_list)
-        for raw_task in provider.fetch_tasks():
+        all_tasks = provider.fetch_tasks()
+        for raw_task in all_tasks:
             task, analysis, verdict = (raw_task, None, None)
             if llm is not None:
                 task, analysis, verdict = enrich_notice(raw_task, llm, settings)
@@ -150,13 +151,34 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                     error="; ".join(verdict.issues) if verdict else "LLM 调用失败"))
                 if verdict is not None and verdict.result == "manual_required" \
                         and task.item_type == "notice":
-                    from app.models import SourceTask
                     st = db.get(SourceTask, r.source_task_id)
                     if st is not None and st.status == "ignored":
                         st.status = "manual_required"
                         stats["ai_manual"] += 1
                 db.commit()
             log.info("[%s] %s %s %s", r.action, task.item_type, task.title, r.detail)
+
+        # 撤回/自然结束检测（仅考试列表源——它是全量列表，行消失才有语义；
+        # 通知接口只有最近一页，消失不代表撤回）
+        from json import loads as _loads
+        from datetime import datetime as _dt, timezone as _tz
+        present = {t.provider_item_id for t in all_tasks
+                   if t.provider_item_id.startswith("examlist:")}
+        for st in db.scalars(select(SourceTask).where(
+                SourceTask.provider == "chaoxing",
+                SourceTask.provider_item_id.like("examlist:%"),
+                SourceTask.status == "synced")).all():
+            if st.provider_item_id in present:
+                continue
+            try:
+                end = (_loads(st.raw_json or "{}").get("exam_end_at"))
+                ended = end is not None and _dt.fromisoformat(end) <= _dt.now(_tz.utc)
+            except (ValueError, TypeError):
+                ended = False
+            r2 = engine.close_ended(st) if ended \
+                else engine.handle_withdrawn(st, settings.withdrawn_strategy)
+            stats["withdrawn"] = stats.get("withdrawn", 0) + 1
+            log.info("[%s] 撤回/结束检测：%s %s", r2.action, st.title, r2.detail)
         stats["ok"] = True
     except LoginExpiredError:
         stats["error"] = "login_expired"

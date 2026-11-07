@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from app.api.routes import router
 from app.core.config import get_settings
+from app.core.instance import InstanceLock
 from app.core.logging import setup_logging
 from app.db import make_engine
 from app.models import Base
@@ -17,6 +18,9 @@ from app.scheduler import start_scheduler
 async def lifespan(_: FastAPI):
     s = get_settings()
     setup_logging(s.log_level)
+    lock = InstanceLock(s.data_dir / "studysync.lock")
+    if not lock.acquire():
+        raise RuntimeError("StudySync AI 已在运行（单实例锁被占用）")
     Base.metadata.create_all(make_engine())  # 开发期兜底；正式迁移走 alembic
     sched = start_scheduler()
     try:
@@ -24,6 +28,7 @@ async def lifespan(_: FastAPI):
     finally:
         if sched:
             sched.shutdown(wait=False)
+        lock.release()
 
 
 app = FastAPI(title="StudySync AI", version="0.2.0", lifespan=lifespan)

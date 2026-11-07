@@ -124,8 +124,9 @@ class GraphClient:
 
     def _g(self, method: str, path: str, json_body: dict | None = None,
            refresh_retry: bool = True) -> httpx.Response:
+        url = path if path.startswith("http") else f"{GRAPH}{path}"
         r = self._http.request(
-            method, f"{GRAPH}{path}", json=json_body,
+            method, url, json=json_body,
             headers={"Authorization": f"Bearer {self.get_access_token()}"},
             params=None if method == "GET" or json_body is not None else {})
         if r.status_code == 401 and refresh_retry:
@@ -178,3 +179,17 @@ class GraphClient:
 
     def list_tasks(self, list_id: str) -> list[dict[str, Any]]:
         return self._g("GET", f"/me/todo/lists/{list_id}/tasks").json().get("value", [])
+
+    def tasks_delta(self, list_id: str, delta_link: str | None = None
+                    ) -> tuple[list[dict[str, Any]], str | None]:
+        """delta query：返回 (变更项, 新 deltaLink)。首次全量，之后仅变更/删除(@removed)。"""
+        url = delta_link or f"/me/todo/lists/{list_id}/tasks/delta"
+        items: list[dict[str, Any]] = []
+        for _ in range(10):  # 翻页防御上限
+            j = self._g("GET", url).json()
+            items.extend(j.get("value", []))
+            if "@odata.nextLink" in j:
+                url = j["@odata.nextLink"]
+                continue
+            return items, j.get("@odata.deltaLink")
+        return items, None
