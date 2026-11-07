@@ -72,10 +72,14 @@ class GraphClient:
         raise AuthError("设备码授权超时（15 分钟）")
 
     def _store_tokens(self, j: dict[str, Any]) -> dict[str, Any]:
+        # 刷新令牌是命脉，最先落库；访问令牌只是缓存，失败不致命
         security.set_secret(security.K_MS_REFRESH, j["refresh_token"])
-        security.set_secret(security.K_MS_ACCESS, j["access_token"])
         exp = time.time() + int(j.get("expires_in", 3600)) - 120
-        security.set_secret(security.K_MS_EXPIRES, str(exp))
+        try:
+            security.set_secret(security.K_MS_ACCESS, j["access_token"])
+            security.set_secret(security.K_MS_EXPIRES, str(exp))
+        except Exception:
+            pass  # 缓存失败可接受：下次用刷新令牌换新
         self._access, self._expires = j["access_token"], exp
         return j
 

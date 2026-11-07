@@ -10,6 +10,7 @@ dependencies = [
     "alembic>=1.13",
     "httpx>=0.27",
     "keyring>=25",
+    "pywin32>=306; sys_platform == 'win32'",
     "pydantic>=2.8",
     "pydantic-settings>=2.4",
 ]
