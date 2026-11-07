@@ -99,6 +99,10 @@ class GraphClient:
             return cached
         return self._refresh()
 
+    def _force_refresh(self) -> str:
+        self._access, self._expires = None, 0.0
+        return self._refresh()
+
     def _refresh(self) -> str:
         rt = security.get_secret(security.K_MS_REFRESH)
         if not rt:
@@ -125,7 +129,7 @@ class GraphClient:
             headers={"Authorization": f"Bearer {self.get_access_token()}"},
             params=None if method == "GET" or json_body is not None else {})
         if r.status_code == 401 and refresh_retry:
-            self._access = None  # 强制走刷新
+            self._force_refresh()  # 真正强制刷新（绕过 keyring 缓存）
             return self._g(method, path, json_body, refresh_retry=False)
         if r.status_code == 429:
             wait = float(r.headers.get("Retry-After", "5"))
@@ -138,9 +142,15 @@ class GraphClient:
     # ---------------- To Do ----------------
 
     def ensure_list(self, name: str) -> str:
+        """按名称查找任务列表；不存在才创建。
+
+        注意：自定义列表的 wellknownListName 可能是 ""（组织账号）或
+        None/缺失（个人账号）——只排除知名列表（defaultList/flaggedEmail 等）。
+        实测曾因只匹配 =="" 而反复建出 StudySync(1)(2)(3)。
+        """
         r = self._g("GET", "/me/todo/lists")
         for lst in r.json().get("value", []):
-            if lst.get("wellknownListName") == "" and lst.get("displayName") == name:
+            if lst.get("wellknownListName") in ("", None) and lst.get("displayName") == name:
                 return lst["id"]
         r = self._g("POST", "/me/todo/lists", {"displayName": name})
         return r.json()["id"]

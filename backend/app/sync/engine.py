@@ -20,9 +20,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Course, SourceTask, SyncRecord, TodoTask, utcnow
+from app.models import Course, SourceTask, SyncRecord, TodoTask, UserSetting, utcnow
 from app.schemas.canonical import CanonicalCourse, CanonicalTask
-from app.sync.graph_client import GraphClient
+from app.sync.graph_client import GraphClient, GraphError
 
 log = logging.getLogger("sync.engine")
 
@@ -90,11 +90,32 @@ class SyncEngine:
 
     @property
     def list_id(self) -> str:
-        if not self._list_id:
-            if self.graph is None:
-                raise RuntimeError("graph 未连接（仅入库模式）")
-            self._list_id = self.graph.ensure_list(self.list_name)
+        """目标列表 ID：优先用 user_settings 缓存，避免每轮轮询都查询列表。
+
+        背景（实测踩坑）：Graph 读副本存在短暂延迟，改名/建列表后立即列表查询
+        可能读到旧数据，导致 ensure_list 误判而重复建列表。缓存 ID 后稳态零查询。
+        """
+        if self._list_id:
+            return self._list_id
+        if self.graph is None:
+            raise RuntimeError("graph 未连接（仅入库模式）")
+        row = self.db.get(UserSetting, "ms_list_id")
+        if row is not None and row.value:
+            self._list_id = row.value
+            return self._list_id
+        self._list_id = self.graph.ensure_list(self.list_name)
+        self.db.merge(UserSetting(key="ms_list_id", value=self._list_id,
+                                  updated_at=utcnow()))
+        self.db.commit()
         return self._list_id
+
+    def invalidate_list_cache(self) -> None:
+        """列表疑似消失（404）时清缓存，下轮重新解析。"""
+        self._list_id = None
+        row = self.db.get(UserSetting, "ms_list_id")
+        if row is not None:
+            self.db.delete(row)
+        self.db.commit()
 
     # ---------------- 入口 ----------------
 
@@ -145,7 +166,14 @@ class SyncEngine:
             if mapping is None:
                 return self._create(st, course_row.name, task)
             return self._update(st, mapping, course_row.name, task)
-        except Exception as e:  # GraphError/AuthError/网络
+        except GraphError as e:
+            if e.status == 404:  # 列表/任务对端消失 → 清缓存，下轮重建关联
+                self.invalidate_list_cache()
+            self._record(st.id, "update" if mapping else "create", "failed",
+                         f"{st.id}:fail:{content_hash(task)}", error=str(e))
+            self.db.commit()
+            return SyncResult("error", st.id, str(e))
+        except Exception as e:  # AuthError/网络
             self._record(st.id, "update" if mapping else "create", "failed",
                          f"{st.id}:fail:{content_hash(task)}", error=str(e))
             self.db.commit()
