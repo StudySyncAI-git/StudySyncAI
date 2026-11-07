@@ -134,7 +134,14 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         for c in course_list:
             engine.upsert_course(c)
         stats["courses"] = len(course_list)
-        all_tasks = provider.fetch_tasks()
+        # 首次运行（库内无通知记录）回溯多页，避免漏掉更早的重要通知
+        from sqlalchemy import func as _fn
+        notice_rows = db.scalar(select(_fn.count()).select_from(SourceTask).where(
+            SourceTask.provider == "chaoxing",
+            SourceTask.item_type == "notice")) or 0
+        pages = settings.notice_pages if notice_rows > 0 else 5
+        stats["backfill"] = pages > 1
+        all_tasks = provider.fetch_tasks(notice_pages=pages)
         for raw_task in all_tasks:
             task, analysis, verdict = (raw_task, None, None)
             if llm is not None:

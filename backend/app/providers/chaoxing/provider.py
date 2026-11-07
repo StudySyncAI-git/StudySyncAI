@@ -50,10 +50,14 @@ class ChaoxingProvider:
         log.info("课程 %d 门（fid=%s）", len(self._courses_cache), fid)
         return self._courses_cache
 
-    def fetch_tasks(self, course: CanonicalCourse | None = None) -> list[CanonicalTask]:
-        """全局任务流（通知 + 考试 + 手机作业状态）。course 参数忽略。"""
+    def fetch_tasks(self, course: CanonicalCourse | None = None,
+                    notice_pages: int = 1) -> list[CanonicalTask]:
+        """全局任务流（通知 + 考试 + 手机作业状态）。course 参数忽略。
+
+        notice_pages：通知拉取页数（20 条/页）。首次运行传大值做历史回溯。
+        """
         from app.providers.chaoxing import homework as hw
-        raw_notices = notices.fetch_notices(self.http, pages=1)
+        raw_notices = notices.fetch_notices(self.http, pages=notice_pages)
         tasks: list[CanonicalTask] = []
         for raw in raw_notices:
             t, event = notices.notice_to_task(raw)
