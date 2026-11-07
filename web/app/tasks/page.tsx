@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, fmtDue, post, TYPES } from "@/lib/api";
-import { Btn, Section, StatusPill, TypeBadge } from "@/components/ui";
+import { Btn, CheckCircle, Section, StatusPill, TypeBadge } from "@/components/ui";
 
 interface Task {
   id: number; title: string; item_type: string; status: string;
@@ -66,11 +66,14 @@ export default function Tasks() {
 
       <Section title={`${list.length} 条`}>
         <div className="glass-panel rounded-2xl px-2 py-1">
-          {list.length ? list.map((t) => (
+          {list.length ? list.map((t) => {
+            const done = ["submitted", "ended"].includes(t.status);
+            return (
             <div key={t.id} className="group flex items-center gap-3 rounded-xl px-4 py-3 transition-colors hover:bg-white/5">
+              <CheckCircle done={done} onCheck={() => act(t.id, "complete")} />
               <TypeBadge type={t.item_type} />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm">
+                <div className={`truncate text-sm transition-all ${done ? "line-through opacity-50" : ""}`}>
                   {t.url ? (
                     <a href={t.url} target="_blank" rel="noreferrer"
                       className="hover:text-[var(--accent)] hover:underline">{t.title}</a>
@@ -82,10 +85,7 @@ export default function Tasks() {
                 {t.item_type === "notice" ? "—" : fmtDue(t.due_at)}
               </span>
               <StatusPill status={t.status} />
-              <div className="w-40 shrink-0 text-right opacity-0 transition-opacity group-hover:opacity-100">
-                {!["submitted", "withdrawn", "ended", "ignored"].includes(t.status) && (
-                  <Btn tone="primary" onClick={() => act(t.id, "complete")}>已完成</Btn>
-                )}
+              <div className="w-24 shrink-0 text-right opacity-0 transition-opacity group-hover:opacity-100">
                 {(t.status === "manual_required" || t.status === "ignored"
                   || t.status === "retry_exhausted") && (
                   <Btn onClick={() => act(t.id, "resync")}>同步</Btn>
@@ -95,7 +95,8 @@ export default function Tasks() {
                 )}
               </div>
             </div>
-          )) : (
+            );
+          }) : (
             <div className="px-4 py-10 text-center text-sm text-[var(--ink-dim)]">没有匹配的任务</div>
           )}
         </div>

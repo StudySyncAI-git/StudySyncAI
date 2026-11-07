@@ -1,6 +1,53 @@
 "use client";
 
+import { useState } from "react";
 import { STATUS_LABEL, TYPES } from "@/lib/api";
+
+/* To Do 风格圆形完成勾选框：空圈 → 悬停显淡√ → 点击填充打勾 */
+export function CheckCircle({
+  done,
+  disabled,
+  onCheck,
+}: {
+  done: boolean;
+  disabled?: boolean;
+  onCheck?: () => void;
+}) {
+  const [hover, setHover] = useState(false);
+  const showFaint = hover && !done && !disabled;
+  return (
+    <button
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!done && !disabled) onCheck?.();
+      }}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      title={done ? "已完成" : "标记完成"}
+      aria-label={done ? "已完成" : "标记完成"}
+      className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border transition-all duration-200 ${
+        disabled ? "cursor-default" : "cursor-pointer hover:scale-110"
+      }`}
+      style={{
+        borderColor: done ? "var(--accent)" : "rgba(160,165,170,.5)",
+        background: done ? "var(--accent)" : "transparent",
+        boxShadow: done ? "0 0 10px rgba(var(--accent-rgb),.35)" : undefined,
+      }}
+    >
+      {done ? (
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none">
+          <path d="M4 12.5 9.5 18 20 6.5" stroke="#fff" strokeWidth="3.2"
+            strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ) : showFaint ? (
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none">
+          <path d="M4 12.5 9.5 18 20 6.5" stroke="rgba(160,165,170,.9)" strokeWidth="3.2"
+            strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ) : null}
+    </button>
+  );
+}
 
 export function TypeBadge({ type }: { type: string }) {
   const t = TYPES[type] ?? { label: type, color: "var(--ink-dim)" };

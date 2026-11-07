@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, fmtDue, post } from "@/lib/api";
-import { Btn, Section, StatusPill, TypeBadge } from "@/components/ui";
+import { Btn, CheckCircle, Section, StatusPill, TypeBadge } from "@/components/ui";
 
 interface Dash {
   courses: number;
@@ -119,13 +119,17 @@ export default function Dashboard() {
       >
         <div className="glass-panel rounded-2xl px-2 py-1">
           {d?.recent_synced.length ? (
-            d.recent_synced.map((t) => (
+            d.recent_synced.map((t) => {
+              const done = ["submitted", "ended", "withdrawn"].includes(t.status);
+              return (
               <div
                 key={t.id}
                 className="flex items-center gap-3 rounded-xl px-4 py-3 transition-colors hover:bg-white/5"
               >
+                <CheckCircle done={done} onCheck={() =>
+                  post(`/tasks/${t.id}/complete`).then(load).catch(() => {})} />
                 <TypeBadge type={t.item_type} />
-                <span className="min-w-0 flex-1 truncate text-sm">
+                <span className={`min-w-0 flex-1 truncate text-sm ${done ? "line-through opacity-50" : ""}`}>
                   <span className="text-[var(--ink-dim)]">{t.course}</span>
                   <span className="mx-2 opacity-40">·</span>
                   {t.title}
@@ -135,7 +139,8 @@ export default function Dashboard() {
                 </span>
                 <StatusPill status={t.status} />
               </div>
-            ))
+              );
+            })
           ) : (
             <div className="px-4 py-10 text-center text-sm text-[var(--ink-dim)]">
               还没有同步的任务——点击上方「立即采集一轮」试试
