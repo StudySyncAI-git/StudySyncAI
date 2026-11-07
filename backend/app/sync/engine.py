@@ -177,6 +177,27 @@ class SyncEngine:
             self.db.commit()
             return SyncResult("skipped", st.id, "已提交，不建待办")
 
+        # 已截止过滤（先筛再上待办）：过期任务不新建；已建的自动完成。
+        # 考试/测验用考试结束时间判断（开考后窗口未关不算过期）。
+        _eff_due = task.exam_end_at if (
+            task.item_type in ("exam", "quiz") and task.exam_end_at) else task.due_at
+        if _eff_due is not None:
+            _due = _eff_due.astimezone(timezone.utc).replace(tzinfo=None) \
+                if _eff_due.tzinfo else _eff_due
+            if _due < utcnow():
+                if mapping is not None and self.graph is not None \
+                        and mapping.remote_status == "active":
+                    try:
+                        self.graph.update_task(mapping.ms_list_id, mapping.ms_task_id,
+                                               {"status": "completed", "isReminderOn": False})
+                        mapping.remote_status = "completed"
+                    except GraphError:
+                        pass  # 下轮对账再补
+                st.status = "ended"
+                self.db.commit()
+                return SyncResult("skipped", st.id,
+                                  "已截止" + ("，待办自动完成" if mapping else "，不建待办"))
+
         if self.graph is None:
             st.status = "recorded"
             self.db.commit()
@@ -472,10 +493,20 @@ class SyncEngine:
 
     def _upsert_source_task(self, course_id: int, t: CanonicalTask) -> SourceTask:
         h = content_hash(t)
-        row = self.db.execute(select(SourceTask).where(
-            SourceTask.provider == t.provider, SourceTask.course_id == course_id,
+        # provider_item_id 是全局任务身份（如通知 idCode 全局唯一）：先全局查重，
+        # 命中则沿用旧行——避免课程解析漂移（同名课程歧义）导致同一任务分裂。
+        # 历史数据可能存在多行（漂移遗留），优先取活跃行、再取最早行。
+        row = self.db.scalars(select(SourceTask).where(
+            SourceTask.provider == t.provider,
             SourceTask.item_type == t.item_type,
-            SourceTask.provider_item_id == t.provider_item_id)).scalar_one_or_none()
+            SourceTask.provider_item_id == t.provider_item_id,
+            SourceTask.status != "superseded").order_by(SourceTask.id).limit(1)).first()
+        if row is None:
+            row = self.db.scalars(select(SourceTask).where(
+                SourceTask.provider == t.provider,
+                SourceTask.item_type == t.item_type,
+                SourceTask.provider_item_id == t.provider_item_id)
+                .order_by(SourceTask.id).limit(1)).first()
         if row is None:
             row = SourceTask(
                 provider=t.provider, course_id=course_id, item_type=t.item_type,
@@ -515,6 +546,9 @@ class SyncEngine:
     def _update(self, st: SourceTask, mapping: TodoTask, course_name: str,
                 t: CanonicalTask) -> SyncResult:
         if mapping.last_synced_hash == st.content_hash:
+            if st.status not in ("synced",):  # 修正历史遗留（如 recorded）：
+                st.status = "synced"          # 有映射+无变化 = 事实上的已同步
+                self.db.commit()
             return SyncResult("skipped", st.id, "无变化")
         key = f"{st.id}:update:{st.content_hash}"
         if self._idempotent(key):

@@ -28,6 +28,7 @@ SETTINGS_WHITELIST = {
     "quiet_start", "quiet_end", "withdrawn_strategy", "respect_remote_deletes",
     "reconcile_enabled", "ai_enabled", "llm_model", "confidence_threshold",
     "todo_list_name", "notice_pages", "http_min_interval", "log_level",
+    "reminder_enabled", "reminder_sound",
 }
 
 
@@ -161,20 +162,31 @@ def update_course(course_id: int, body: dict) -> dict:
 
 @router.get("/tasks")
 def list_tasks(status: str = "", item_type: str = "", course_id: int = 0,
-               q: str = "", limit: int = 200) -> list[dict]:
+               q: str = "", page: int = 1, page_size: int = 20) -> dict:
+    """任务分页列表（服务端过滤 + 分页）。"""
+    import math
+
     db = make_session()
-    stmt = select(SourceTask).order_by(SourceTask.last_seen_at.desc()).limit(limit)
+    cond = []
     if status:
-        stmt = stmt.where(SourceTask.status == status)
+        cond.append(SourceTask.status == status)
     if item_type:
-        stmt = stmt.where(SourceTask.item_type == item_type)
+        cond.append(SourceTask.item_type == item_type)
     if course_id:
-        stmt = stmt.where(SourceTask.course_id == course_id)
-    rows = db.scalars(stmt).all()
+        cond.append(SourceTask.course_id == course_id)
+    if q:
+        cond.append(SourceTask.title.like(f"%{q}%"))
+    base = select(SourceTask).where(*cond) if cond else select(SourceTask)
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    # 活跃优先：待同步/已同步 > 待确认 > 已入库 > 已提交/结束 > 其余；同级按最近活动
+    from sqlalchemy import case
+    prio = case({"synced": 0, "queued": 0, "manual_required": 1, "recorded": 2,
+                 "submitted": 3, "ended": 3, "withdrawn": 4, "retry_exhausted": 4,
+                 "ignored": 5, "superseded": 6}, value=SourceTask.status)
+    rows = db.scalars(base.order_by(prio, SourceTask.last_seen_at.desc())
+                      .offset((page - 1) * page_size).limit(page_size)).all()
     out = []
     for t in rows:
-        if q and q not in t.title:
-            continue
         m = db.execute(select(TodoTask).where(
             TodoTask.source_task_id == t.id)).scalar_one_or_none()
         try:
@@ -189,7 +201,80 @@ def list_tasks(status: str = "", item_type: str = "", course_id: int = 0,
             "remote_status": m.remote_status if m else None,
             "last_changed_at": str(t.last_changed_at) if t.last_changed_at else None,
         })
-    return out
+    return {"total": total, "page": page, "pages": max(1, math.ceil(total / page_size)),
+            "items": out}
+
+
+@router.post("/tasks/custom")
+def task_custom(body: dict) -> dict:
+    """添加任务：①手动创建（学习通以外的任务）②粘贴学习通链接登记（AI 实践等）。
+
+    body: {url} 或 {title, item_type?, course_name?, due_at?, description?}
+    due_at 按北京时间解析（如 2026-11-20 18:00）。
+    """
+    from uuid import uuid4
+
+    from app.providers.chaoxing.aieval import aieval_to_task, load_aieval, parse_aieval_url
+    from app.providers.chaoxing.client import ChaoxingHTTP
+    from app.schemas.canonical import CanonicalCourse, CanonicalTask
+    from app.sync.engine import SyncEngine
+    from app.sync.graph_client import GraphClient
+
+    s = get_settings()
+    db = make_session()
+    engine = SyncEngine(db, GraphClient(s), s.todo_list_name)
+
+    url = str(body.get("url") or "").strip()
+    if url:
+        params = parse_aieval_url(url)
+        if not params:
+            return {"error": "链接里没有识别到任务参数（需含 courseid、clazzid 和任务标识）"}
+        data = load_aieval(ChaoxingHTTP(), params)
+        if not data:
+            return {"error": "任务详情获取失败（链接可能已失效）"}
+        course = db.scalar(select(Course).where(
+            Course.provider == "chaoxing",
+            Course.provider_course_id == params["courseid"],
+            Course.clazz_id == params["clazzid"]).limit(1))
+        cname = course.name if course else (data.get("courseName") or "链接任务")
+        course_c = CanonicalCourse(
+            provider="chaoxing",
+            provider_course_id=params["courseid"],
+            clazz_id=params["clazzid"], name=cname)
+        task = aieval_to_task(cname, params, data)
+        r = engine.push(course_c, task)
+        return {"action": r.action, "detail": r.detail, "title": task.title}
+
+    title = str(body.get("title") or "").strip()
+    if not title:
+        return {"error": "标题不能为空"}
+    from datetime import datetime, timezone
+    from app.providers.chaoxing.mapper import BJ
+    due_at = None
+    raw_due = str(body.get("due_at") or "").strip()
+    if raw_due:
+        t = raw_due.replace(" ", "T")
+        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+            try:
+                due_at = datetime.strptime(t, fmt).replace(tzinfo=BJ).astimezone(timezone.utc)
+                break
+            except ValueError:
+                continue
+        if due_at is None:
+            return {"error": "截止时间格式不对（示例 2026-11-20 18:00）"}
+    item_type = body.get("item_type") or "homework"
+    course_name = str(body.get("course_name") or "").strip() or "手动添加"
+    course_c = CanonicalCourse(provider="manual", provider_course_id=f"_nc:{course_name}",
+                               clazz_id="", name=course_name)
+    task = CanonicalTask(
+        provider="manual", provider_course_id=f"_nc:{course_name}", clazz_id="",
+        item_type=item_type, provider_item_id=f"manual:{uuid4().hex[:12]}",
+        title=title[:60], description=body.get("description") or None,
+        due_at=due_at, importance="high" if item_type == "exam" else "normal",
+        url=str(body.get("task_url") or "").strip() or None,
+        raw_payload={"source": "manual"})
+    r = engine.push(course_c, task)
+    return {"action": r.action, "detail": r.detail, "title": task.title}
 
 
 @router.post("/tasks/{st_id}/ignore")

@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     respect_remote_deletes: bool = True         # 用户在 To Do 手动删除 → 尊重，不复活
     reconcile_enabled: bool = True
 
+    # 本地提醒（V1.0：多档倒计时 Toast + 提示音）
+    reminder_enabled: bool = True
+    reminder_sound: bool = True
+
     # 本地数据目录（数据库、资料库等）
     @property
     def data_dir(self) -> Path:

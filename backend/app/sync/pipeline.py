@@ -237,6 +237,52 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
             r4 = engine.push(course, task)
             stats["healed"] = stats.get("healed", 0) + (1 if r4.action != "skipped" else 0)
             log.info("[自愈] %s %s → %s", r4.action, st.title, r4.detail)
+        # 过期传播：已过截止/考试结束的活跃待办自动完成（不依赖 push 路径，
+        # 覆盖已滑出通知窗口的历史任务）；考试用结束时间（窗口未关不算过期）
+        from json import loads as _jloads
+        from datetime import datetime as _dt2, timezone as _tz2
+        for st in db.scalars(select(SourceTask).where(
+                SourceTask.status.in_(["synced", "recorded"]),
+                SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all():
+            try:
+                data = _jloads(st.raw_json or "{}")
+            except (ValueError, TypeError):
+                continue
+            eff = data.get("exam_end_at") if st.item_type in ("exam", "quiz") else None
+            eff = eff or data.get("due_at")
+            if not eff:
+                continue
+            try:
+                due = _dt2.fromisoformat(str(eff))
+                due = due.astimezone(_tz2.utc).replace(tzinfo=None) if due.tzinfo else due
+            except ValueError:
+                continue
+            if due < _dt2.now(_tz2.utc).replace(tzinfo=None):
+                r5 = engine.close_ended(st)
+                stats["expired"] = stats.get("expired", 0) + 1
+                log.info("[过期] %s → %s", st.title, r5.detail)
+
+        # 跨课程重复清理：伪课程（_nc:）与真课程同名任务并存时，处理伪课程侧
+        # （无论真课程行是 synced 还是已 submitted/ended），避免 To Do 重复或残留
+        rows = db.scalars(select(SourceTask).where(
+            SourceTask.status.in_(["synced", "recorded", "submitted", "ended"]),
+            SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all()
+
+        def _is_real(s) -> bool:
+            c = db.get(Course, s.course_id)
+            return bool(c) and not c.provider_course_id.startswith("_")
+
+        seen: set[tuple] = set()
+        for st in sorted(rows, key=lambda s: 0 if _is_real(s) else 1):
+            key = (st.item_type, _norm_title(st.title))
+            if key in seen and not _is_real(st) and st.status in ("synced", "recorded"):
+                engine.close_ended(st)          # 完成其 To Do 待办
+                st.status = "superseded"        # 让位真课程行
+                db.commit()
+                stats["dup_closed"] = stats.get("dup_closed", 0) + 1
+                log.info("[跨课程去重] %s（伪课程侧完成）", st.title)
+            else:
+                seen.add(key)
         stats["ok"] = True
     except LoginExpiredError:
         stats["error"] = "login_expired"

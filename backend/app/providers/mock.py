@@ -35,32 +35,34 @@ class MockProvider:
         return self._courses
 
     def fetch_tasks(self, course: CanonicalCourse) -> list[CanonicalTask]:
+        # provider_item_id 全局唯一（对齐真实数据源：通知 idCode/考试行哈希均含课程维度）
+        pfx = course.provider_course_id
         common = dict(provider=self.name,
                       provider_course_id=course.provider_course_id,
                       clazz_id=course.clazz_id)
         hw2_due = _at(6 if self.bump_due else 3)
         tasks = [
             CanonicalTask(
-                **common, item_type="homework", provider_item_id="hw-001",
+                **common, item_type="homework", provider_item_id=f"{pfx}-hw-001",
                 title="3-1 作业", description="第三章习题集",
                 url="https://example.com/hw1", publish_at=_at(-1, 9, 36),
                 due_at=_at(2), importance="normal",
                 raw_payload={"source": "notice", "sender": "学习通知"}),
             CanonicalTask(
-                **common, item_type="homework", provider_item_id="hw-002",
+                **common, item_type="homework", provider_item_id=f"{pfx}-hw-002",
                 title="3-2 作业", description="含编程题",
                 url="https://example.com/hw2", publish_at=_at(0, 9, 38),
                 due_at=hw2_due, importance="normal",
                 raw_payload={"source": "notice"}),
             CanonicalTask(
-                **common, item_type="exam", provider_item_id="exam-001",
+                **common, item_type="exam", provider_item_id=f"{pfx}-exam-001",
                 title="第二章章测", description="25 题 / 100 分 / 60 分钟",
                 url="https://example.com/exam1", publish_at=_at(-1, 18, 0),
                 due_at=_at(1, 18, 0), exam_end_at=_at(3, 23, 59),
                 importance="high",
                 raw_payload={"source": "examlist"}),
             CanonicalTask(
-                **common, item_type="notice", provider_item_id="notice-001",
+                **common, item_type="notice", provider_item_id=f"{pfx}-notice-001",
                 title="关于期中教学评估的通知", description="普通公告，不应进待办",
                 publish_at=_at(-2), importance="low",
                 raw_payload={"source": "notice", "sender": "教务处"}),

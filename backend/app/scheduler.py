@@ -82,6 +82,24 @@ def reconcile_job(mode: str = "delta") -> dict | None:
         return None
 
 
+def reminder_job() -> dict | None:
+    """本地提醒巡检（多档倒计时 Toast + 提示音）。"""
+    from app.sync.reminders import check_reminders
+
+    s = get_settings()
+    if not getattr(s, "reminder_enabled", True):
+        return None
+    try:
+        stats = check_reminders(make_session(),
+                                sound=getattr(s, "reminder_sound", True))
+        if stats.get("fired"):
+            log.info("提醒：%s", stats)
+        return stats
+    except Exception:
+        log.exception("提醒任务异常（不中断调度器）")
+        return None
+
+
 def start_scheduler() -> BackgroundScheduler | None:
     s = get_settings()
     if not s.poll_enabled:
@@ -102,9 +120,12 @@ def start_scheduler() -> BackgroundScheduler | None:
         sched.add_job(
             reconcile_job, "cron", hour=4, minute=30, kwargs={"mode": "full"},
             id="reconcile-full", name="reconcile-full")
+    sched.add_job(
+        reminder_job, "interval", seconds=60, max_instances=1, coalesce=True,
+        id="reminders", name="deadline-reminders")
     sched.start()
-    log.info("调度器已启动：poll=%dmin(±30s) / retry=60s / reconcile=1h(delta)+每日04:30(full)，"
-             "夜间 %d-%d 点降频为 %d 分钟",
+    log.info("调度器已启动：poll=%dmin(±30s) / retry=60s / reconcile=1h(delta)+每日04:30(full)"
+             " / reminders=60s，夜间 %d-%d 点降频为 %d 分钟",
              s.poll_interval_minutes, s.quiet_start, s.quiet_end,
              s.poll_interval_night_minutes)
     return sched
