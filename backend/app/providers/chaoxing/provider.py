@@ -51,7 +51,8 @@ class ChaoxingProvider:
         return self._courses_cache
 
     def fetch_tasks(self, course: CanonicalCourse | None = None) -> list[CanonicalTask]:
-        """全局任务流（通知 + 考试）。course 参数忽略——通知/考试均跨课程。"""
+        """全局任务流（通知 + 考试 + 手机作业状态）。course 参数忽略。"""
+        from app.providers.chaoxing import homework as hw
         raw_notices = notices.fetch_notices(self.http, pages=1)
         tasks: list[CanonicalTask] = []
         for raw in raw_notices:
@@ -61,4 +62,5 @@ class ChaoxingProvider:
             elif event:
                 log.debug("状态事件通知（暂不处理）: %s", event)
         tasks.extend(exams.fetch_exams(self.http))
+        tasks.extend(hw.fetch_homework_status(self.http))
         return tasks

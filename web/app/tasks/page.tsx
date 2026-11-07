@@ -30,7 +30,7 @@ export default function Tasks() {
   }, [status, type, q]);
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [load]);
 
-  const act = async (id: number, op: "ignore" | "resync") => {
+  const act = async (id: number, op: "ignore" | "resync" | "complete") => {
     await post(`/tasks/${id}/${op}`).catch(() => {});
     load();
   };
@@ -82,10 +82,13 @@ export default function Tasks() {
                 {t.item_type === "notice" ? "—" : fmtDue(t.due_at)}
               </span>
               <StatusPill status={t.status} />
-              <div className="w-28 shrink-0 text-right opacity-0 transition-opacity group-hover:opacity-100">
+              <div className="w-40 shrink-0 text-right opacity-0 transition-opacity group-hover:opacity-100">
+                {!["submitted", "withdrawn", "ended", "ignored"].includes(t.status) && (
+                  <Btn tone="primary" onClick={() => act(t.id, "complete")}>已完成</Btn>
+                )}
                 {(t.status === "manual_required" || t.status === "ignored"
                   || t.status === "retry_exhausted") && (
-                  <Btn tone="primary" onClick={() => act(t.id, "resync")}>同步</Btn>
+                  <Btn onClick={() => act(t.id, "resync")}>同步</Btn>
                 )}
                 {!["ignored", "withdrawn", "ended", "submitted"].includes(t.status) && (
                   <Btn onClick={() => act(t.id, "ignore")}>忽略</Btn>

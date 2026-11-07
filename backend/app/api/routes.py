@@ -200,6 +200,25 @@ def task_ignore(st_id: int) -> dict:
     return {"action": r.action, "detail": r.detail}
 
 
+@router.post("/tasks/{st_id}/complete")
+def task_complete(st_id: int) -> dict:
+    """手动标记完成（我已交了/不需要了）→ To Do 待办自动打勾。"""
+    from app.sync.engine import SyncEngine
+    from app.sync.graph_client import GraphClient
+
+    s = get_settings()
+    db = make_session()
+    st = db.get(SourceTask, st_id)
+    if st is None:
+        return {"error": "not_found"}
+    if st.status in ("ignored", "withdrawn", "ended"):
+        st.status = "submitted"
+        db.commit()
+        return {"action": "skipped", "detail": "已标记提交（无待办）"}
+    r = SyncEngine(db, GraphClient(s), s.todo_list_name).mark_submitted(st)
+    return {"action": r.action, "detail": r.detail}
+
+
 @router.post("/tasks/{st_id}/resync")
 def task_resync(st_id: int) -> dict:
     """按 raw_json 重建任务重推（人工修正入口）。"""

@@ -146,8 +146,9 @@ class SyncEngine:
                 SourceTask.status != "superseded",
                 SourceTask.id != st.id)).scalar_one_or_none()
             if dup is not None:
-                i_am_weak = task.provider_item_id.startswith("examlist:")
-                dup_is_weak = dup.provider_item_id.startswith("examlist:")
+                weak = ("examlist:", "mwork:")  # 弱源：无发布信息的数据源
+                i_am_weak = task.provider_item_id.startswith(weak)
+                dup_is_weak = dup.provider_item_id.startswith(weak)
                 if i_am_weak or not dup_is_weak:
                     st.status = "superseded"
                     self.db.commit()

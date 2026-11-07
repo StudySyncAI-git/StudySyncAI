@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { GlassGlow } from "@/components/glass-glow";
 
 const LINKS = [
   { href: "/", label: "仪表盘" },
@@ -44,6 +45,8 @@ export function Nav() {
   );
 
   return (
+    <>
+    <GlassGlow />
     <aside className="sticky top-0 h-screen w-56 shrink-0 p-4">
       <div className="glass-panel flex h-full flex-col rounded-3xl p-5">
         <div className="mb-8 px-1">
@@ -85,5 +88,6 @@ export function Nav() {
         </div>
       </div>
     </aside>
+    </>
   );
 }

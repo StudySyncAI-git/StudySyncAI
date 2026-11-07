@@ -151,7 +151,72 @@ body {
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  background: var(--glass-sheen);
+  z-index: 2;
+  background: radial-gradient(
+    240px circle at var(--lg-mx, 50%) var(--lg-my, 50%),
+    rgba(255, 255, 255, 0.3),
+    rgba(255, 255, 255, 0) 62%
+  );
+  opacity: 0;
+  transition: opacity 0.3s;
+  mix-blend-mode: soft-light;
+}
+.glass-panel:hover::after,
+.glass-lite:hover::after {
+  opacity: 1;
+}
+html[data-theme="light"] .glass-panel::after,
+html[data-theme="light"] .glass-lite::after {
+  background: radial-gradient(
+    240px circle at var(--lg-mx, 50%) var(--lg-my, 50%),
+    rgba(255, 255, 255, 0.7),
+    rgba(255, 255, 255, 0) 62%
+  );
+  mix-blend-mode: normal;
+}
+
+/* 玻璃边缘折射：顶部一道细高光 */
+.glass-panel::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 12%;
+  right: 12%;
+  height: 1px;
+  z-index: 3;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--glass-highlight), transparent);
+}
+
+/* 光泽斜切并入背景层；内容压在高光之上保持可读 */
+.glass-panel {
+  background: var(--glass-sheen), var(--glass-grad);
+  overflow: hidden;
+}
+.glass-lite {
+  overflow: hidden;
+  position: relative;
+}
+.glass-lite::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  background: radial-gradient(
+    200px circle at var(--lg-mx, 50%) var(--lg-my, 50%),
+    rgba(255, 255, 255, 0.18),
+    rgba(255, 255, 255, 0) 62%
+  );
+  opacity: 0;
+  transition: opacity 0.3s;
+  mix-blend-mode: soft-light;
+}
+.glass-panel > *,
+.glass-lite > * {
+  position: relative;
+  z-index: 1;
 }
 
 .tabular {

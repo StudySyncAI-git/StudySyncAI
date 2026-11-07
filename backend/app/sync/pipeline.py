@@ -26,8 +26,10 @@ log = logging.getLogger("sync.pipeline")
 
 
 def _norm_title(t: str) -> str:
-    """标题归一化（去空白），用于跨源匹配（'3-2作业' vs '3-2 作业'）。"""
-    return "".join(str(t).split())
+    """跨源匹配归一化：去空白 + 全角括号/冒号转半角（'3-2作业' vs '3-2 作业'、
+    '高等数学（1）' vs '高等数学(1)'）。"""
+    s = "".join(str(t).split())
+    return s.translate(str.maketrans("（）：，", "():,"))
 
 
 # 无课程归属的通知统一挂到「通知中心」桶
@@ -57,12 +59,14 @@ def resolve_course(db: Session, course_list: list[CanonicalCourse],
     if not name:
         matched = NOTICE_BUCKET
     else:
-        exact = next((c for c in course_list if c.name == name), None)
+        n = _norm_title(name)
+        exact = next((c for c in course_list if _norm_title(c.name) == n), None)
         if exact:
             matched = exact
         else:
             partial = next((c for c in course_list
-                            if name in c.name or c.name in name), None)
+                            if n in _norm_title(c.name)
+                            or _norm_title(c.name) in n), None)
             matched = partial or CanonicalCourse(
                 provider="chaoxing", provider_course_id=f"_nc:{name}",
                 clazz_id="", name=name)
@@ -188,10 +192,11 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
             log.info("[%s] 撤回/结束检测：%s %s", r2.action, st.title, r2.detail)
 
         # 提交状态处理（FR-3.11）：「已交」标注按 课程+标题 传播到活跃任务
-        # （可能是被去重保留的通知源任务）；作业列表状态源接入后同样走此通道
+        # （可能是被去重保留的通知源任务）；手机作业列表/考试列表都走此通道
         submitted_map: dict[str, set[str]] = {}
         for t in all_tasks:
-            if t.item_type in ("exam", "quiz") and t.raw_payload.get("submitted"):
+            if t.item_type in ("homework", "exam", "quiz") \
+                    and t.raw_payload.get("submitted"):
                 c, _ = resolve_course(db, course_list, t)
                 submitted_map.setdefault(_norm_title(c.name), set()).add(
                     _norm_title(t.title))
