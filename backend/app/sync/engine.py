@@ -26,7 +26,8 @@ from app.sync.graph_client import GraphClient, GraphError
 
 log = logging.getLogger("sync.engine")
 
-PREFIX = {"homework": "[作业] ", "exam": "[考试] ", "quiz": "[测验] ", "notice": "[通知] "}
+PREFIX = {"homework": "[作业] ", "exam": "[考试] ", "quiz": "[测验] ",
+          "notice": "[通知] ", "important_notice": "[通知] "}
 
 
 def content_hash(t: CanonicalTask) -> str:
@@ -184,6 +185,75 @@ class SyncEngine:
             self.db.commit()
             return SyncResult("error", st.id, str(e))
 
+    # ---------------- 人工确认队列 ----------------
+
+    def apply_manual(self, st_id: int, item_type: str | None = None,
+                     title: str | None = None, due_at_iso: str | None = None,
+                     importance: str | None = None) -> SyncResult:
+        """人工确认一条 manual_required 任务：原地改写并推送 To Do。
+
+        时间字符串按北京时间解析（与 AI/用户输入习惯一致），确定性转换。
+        """
+        st = self.db.get(SourceTask, st_id)
+        if st is None:
+            return SyncResult("error", st_id, "任务不存在")
+        if st.status not in ("manual_required", "ignored", "parse_failed"):
+            return SyncResult("error", st_id, f"状态 {st.status} 不可人工确认")
+        course_row = self.db.get(Course, st.course_id)
+
+        from datetime import datetime, timezone
+        from app.providers.chaoxing.mapper import BJ
+        due_at = None
+        if due_at_iso:
+            t = due_at_iso.strip().replace(" ", "T")
+            for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+                try:
+                    naive = datetime.strptime(t, fmt)
+                    due_at = naive.replace(tzinfo=BJ).astimezone(timezone.utc)
+                    break
+                except ValueError:
+                    continue
+
+        old = {}
+        try:
+            old = json.loads(st.raw_json)
+        except (json.JSONDecodeError, TypeError):
+            pass
+        task = CanonicalTask(
+            provider=st.provider,
+            provider_course_id=old.get("provider_course_id", ""),
+            clazz_id=old.get("clazz_id", ""),
+            item_type=item_type or st.item_type,          # type: ignore[arg-type]
+            provider_item_id=st.provider_item_id,
+            title=title or st.title,
+            description=old.get("description"),
+            url=old.get("url"),
+            due_at=due_at,
+            importance=importance or ("high" if item_type == "exam" else "normal"),  # type: ignore[arg-type]
+            raw_payload=old.get("raw_payload", {}))
+        st.item_type = task.item_type
+        st.title = task.title
+        st.content_hash = content_hash(task)
+        st.status = "queued"
+        self.db.commit()
+        try:
+            return self._create(st, course_row.name, task)
+        except GraphError as e:
+            if e.status == 404:
+                self.invalidate_list_cache()
+            self._record(st.id, "create", "failed",
+                         f"{st.id}:fail:{st.content_hash}", error=str(e))
+            self.db.commit()
+            return SyncResult("error", st.id, str(e))
+
+    def reject_manual(self, st_id: int) -> SyncResult:
+        st = self.db.get(SourceTask, st_id)
+        if st is None:
+            return SyncResult("error", st_id, "任务不存在")
+        st.status = "ignored"
+        self.db.commit()
+        return SyncResult("skipped", st_id, "已人工驳回")
+
     # ---------------- 内部 ----------------
 
     def upsert_course(self, c: CanonicalCourse) -> Course:
@@ -212,7 +282,7 @@ class SyncEngine:
             row = SourceTask(
                 provider=t.provider, course_id=course_id, item_type=t.item_type,
                 provider_item_id=t.provider_item_id, title=t.title,
-                raw_json=json.dumps(t.raw_payload, ensure_ascii=False),
+                raw_json=json.dumps(t.model_dump(mode="json"), ensure_ascii=False),
                 content_hash=h, status="discovered")
             self.db.add(row)
         else:
@@ -221,7 +291,7 @@ class SyncEngine:
                 row.content_hash = h
                 row.last_changed_at = utcnow()
             row.title = t.title
-            row.raw_json = json.dumps(t.raw_payload, ensure_ascii=False)
+            row.raw_json = json.dumps(t.model_dump(mode="json"), ensure_ascii=False)
         self.db.commit()
         return row
 

@@ -138,6 +138,66 @@ def cmd_poll(no_push: bool = False) -> int:
     return 0
 
 
+def cmd_parse_queue() -> int:
+    import json as _json
+
+    from sqlalchemy import select as _sel
+
+    from app.models import ParseRecord, SourceTask
+    db = make_session()
+    rows = db.scalars(_sel(SourceTask).where(
+        SourceTask.status == "manual_required")).all()
+    if not rows:
+        _out("[OK] 人工确认队列为空")
+        return 0
+    for st in rows:
+        rec = db.scalar(_sel(ParseRecord).where(
+            ParseRecord.source_task_id == st.id).order_by(ParseRecord.id.desc()))
+        ai = _json.loads(rec.output_json) if rec and rec.output_json else {}
+        _out(f"  #{st.id} [{st.item_type}] {st.title}")
+        if ai:
+            _out(f"       AI: {ai.get('classification')} 置信度 {ai.get('confidence')}"
+                 f" | {ai.get('reason', '')[:40]}")
+            if rec and rec.error:
+                _out(f"       问题: {rec.error}")
+    _out("[TIP] 确认: python -m app.cli parse-confirm <id> [--type homework] "
+         "[--title 标题] [--due 2026-11-20 18:00]；驳回: parse-reject <id>")
+    return 0
+
+
+def _argval(args: list[str], key: str) -> str | None:
+    if key in args:
+        i = args.index(key)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+def cmd_parse_confirm(st_id: int, args: list[str]) -> int:
+    from app.sync.engine import SyncEngine
+    s = get_settings()
+    if not GraphClient(s).has_refresh_token():
+        _out("[FAIL] 未授权 Microsoft，请先 auth-microsoft")
+        return 1
+    engine = SyncEngine(make_session(), GraphClient(s), s.todo_list_name)
+    due = _argval(args, "--due")
+    title = _argval(args, "--title")
+    item_type = _argval(args, "--type")
+    importance = _argval(args, "--importance")
+    r = engine.apply_manual(st_id, item_type=item_type, title=title,
+                            due_at_iso=due, importance=importance)
+    _out(f"[{r.action}] {r.detail}")
+    return 0 if r.action != "error" else 1
+
+
+def cmd_parse_reject(st_id: int) -> int:
+    from app.sync.engine import SyncEngine
+    engine = SyncEngine(make_session(), None, get_settings().todo_list_name)
+    r = engine.reject_manual(st_id)
+    _out(f"[{r.action}] {r.detail}")
+    return 0
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -161,6 +221,20 @@ def main() -> int:
         return cmd_login_chaoxing()
     if cmd == "poll":
         return cmd_poll(no_push="--no-push" in args)
+    if cmd == "parse-queue":
+        return cmd_parse_queue()
+    if cmd == "parse-confirm":
+        try:
+            return cmd_parse_confirm(int(args[1]), args)
+        except (IndexError, ValueError):
+            _out("用法: parse-confirm <id> [--type ...] [--title ...] [--due ...]")
+            return 2
+    if cmd == "parse-reject":
+        try:
+            return cmd_parse_reject(int(args[1]))
+        except (IndexError, ValueError):
+            _out("用法: parse-reject <id>")
+            return 2
     _out(f"未知命令: {cmd}\n{__doc__}")
     return 2
 

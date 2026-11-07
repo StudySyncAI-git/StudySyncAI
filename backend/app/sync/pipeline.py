@@ -69,13 +69,52 @@ def resolve_course(db: Session, course_list: list[CanonicalCourse],
     return matched, (row.sync_enabled if row is not None else True)
 
 
-def poll_once(db: Session, settings: Settings, push_to_todo: bool = True) -> dict:
+def enrich_notice(task: CanonicalTask, llm, settings: Settings):
+    """老师手写通知 → AI 分析 → 就地转化（accepted）或标记人工确认。
+
+    返回 (task, analysis|None, verdict|None)。AI 失败/未启用 → 原样返回。
+    独立成函数便于离线测试（FakeLLM）。
+    """
+    sender = str(task.raw_payload.get("sender", ""))
+    if task.item_type != "notice" or sender == "学习通知":
+        return task, None, None      # 系统通知走模板规则，非通知类不处理
+    from datetime import date
+
+    from app.parser.llm import NoticeAnalysis
+    from app.parser.validate import TASK_WORTHY, validate_analysis
+
+    a: NoticeAnalysis | None = llm.analyze_notice(
+        course=str(task.raw_payload.get("courseName", "")),
+        sender=sender,
+        title=str(task.raw_payload.get("title", "")),
+        content=str(task.raw_payload.get("content", "")),
+        today=date.today())
+    if a is None:
+        return task, None, None
+    v = validate_analysis(a, task.publish_at, settings.confidence_threshold)
+    if a.classification in TASK_WORTHY and v.result == "accepted":
+        task.item_type = a.classification            # type: ignore[assignment]
+        task.title = (a.title or task.title)[:60]
+        task.description = a.description or task.description
+        if v.due_at:
+            task.due_at = v.due_at
+        task.importance = "high" if a.classification == "exam" else "normal"
+    return task, a, v
+
+
+def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
+              llm=None) -> dict:
     provider = ChaoxingProvider(
         ChaoxingHTTP(min_interval=settings.http_min_interval))
     engine = SyncEngine(
         db, GraphClient(settings) if push_to_todo else None, settings.todo_list_name)
+    if llm is None and settings.ai_enabled:
+        from app.parser.llm import LLMClient
+        candidate = LLMClient(settings)
+        llm = candidate if candidate.available else None
     stats: dict = {"tasks": 0, "created": 0, "updated": 0, "skipped": 0,
-                   "recorded": 0, "errors": 0, "requests": 0}
+                   "recorded": 0, "errors": 0, "requests": 0,
+                   "ai_parsed": 0, "ai_manual": 0}
     try:
         if not provider.is_healthy():
             stats["error"] = "login_expired"
@@ -85,7 +124,10 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True) -> dic
         for c in course_list:
             engine.upsert_course(c)
         stats["courses"] = len(course_list)
-        for task in provider.fetch_tasks():
+        for raw_task in provider.fetch_tasks():
+            task, analysis, verdict = (raw_task, None, None)
+            if llm is not None:
+                task, analysis, verdict = enrich_notice(raw_task, llm, settings)
             course, enabled = resolve_course(db, course_list, task)
             r = engine.push(course, task, allow_sync=enabled)
             stats["tasks"] += 1
@@ -93,6 +135,27 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True) -> dic
                 stats["errors"] += 1
             else:
                 stats[r.action] = stats.get(r.action, 0) + 1
+            # AI 审计 + 人工确认队列落库
+            if analysis is not None:
+                stats["ai_parsed"] += 1
+                from app.models import ParseRecord
+                db.add(ParseRecord(
+                    source_task_id=r.source_task_id,
+                    model=getattr(llm, "model", "fake"),
+                    prompt_version=llm.prompt_version() if hasattr(llm, "prompt_version") else "",
+                    input_excerpt=str(task.raw_payload.get("content", ""))[:200],
+                    output_json=analysis.model_dump_json(),
+                    confidence=analysis.confidence,
+                    verdict=verdict.result if verdict else "error",
+                    error="; ".join(verdict.issues) if verdict else "LLM 调用失败"))
+                if verdict is not None and verdict.result == "manual_required" \
+                        and task.item_type == "notice":
+                    from app.models import SourceTask
+                    st = db.get(SourceTask, r.source_task_id)
+                    if st is not None and st.status == "ignored":
+                        st.status = "manual_required"
+                        stats["ai_manual"] += 1
+                db.commit()
             log.info("[%s] %s %s %s", r.action, task.item_type, task.title, r.detail)
         stats["ok"] = True
     except LoginExpiredError:

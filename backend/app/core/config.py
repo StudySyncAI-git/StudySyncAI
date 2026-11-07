@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     # AIHubMix（V0.3）
     aihubmix_base_url: str = "https://aihubmix.com/v1"
     aihubmix_api_key: str = ""
+    ai_enabled: bool = False            # 配置 Key 后开启
+    llm_model: str = "gpt-4o-mini"
+    confidence_threshold: float = 0.75  # AI 判断低于此值进人工确认队列
 
     # 服务
     host: str = "127.0.0.1"

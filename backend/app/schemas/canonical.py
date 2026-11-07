@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-ItemType = Literal["homework", "exam", "quiz", "notice"]
+ItemType = Literal["homework", "exam", "quiz", "notice", "important_notice"]
 
 
 class CanonicalCourse(BaseModel):
