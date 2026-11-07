@@ -244,6 +244,8 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         for st in db.scalars(select(SourceTask).where(
                 SourceTask.status.in_(["synced", "recorded"]),
                 SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all():
+            if st.provider == "manual":
+                continue  # 手动任务不自动过期
             try:
                 data = _jloads(st.raw_json or "{}")
             except (ValueError, TypeError):

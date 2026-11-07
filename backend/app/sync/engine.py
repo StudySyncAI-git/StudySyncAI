@@ -179,8 +179,11 @@ class SyncEngine:
 
         # 已截止过滤（先筛再上待办）：过期任务不新建；已建的自动完成。
         # 考试/测验用考试结束时间判断（开考后窗口未关不算过期）。
+        # 手动任务豁免：用户想加就加（补记录场景），不自动拦截/完成。
         _eff_due = task.exam_end_at if (
             task.item_type in ("exam", "quiz") and task.exam_end_at) else task.due_at
+        if task.provider == "manual":
+            _eff_due = None
         if _eff_due is not None:
             _due = _eff_due.astimezone(timezone.utc).replace(tzinfo=None) \
                 if _eff_due.tzinfo else _eff_due

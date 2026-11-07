@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { post } from "@/lib/api";
 import { Btn } from "@/components/ui";
 
@@ -31,12 +32,9 @@ export function AddTaskButton({ onDone, label = "＋ 添加任务" }: {
     setTimeout(() => { setOpen(false); setMsg(""); onDone?.(); }, 800);
   };
 
-  return (
-    <>
-      <Btn tone="primary" onClick={() => { setOpen(true); setMsg(""); }}>{label}</Btn>
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-6"
-          onClick={() => setOpen(false)}>
+  const modal = open ? createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-6"
+      onClick={() => setOpen(false)}>
           <div className="glass-panel w-full max-w-md rounded-2xl p-6" onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex gap-2">
               <button onClick={() => setMode("manual")}
@@ -88,8 +86,13 @@ export function AddTaskButton({ onDone, label = "＋ 添加任务" }: {
               </div>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+    document.body) : null;
+
+  return (
+    <>
+      <Btn tone="primary" onClick={() => { setOpen(true); setMsg(""); }}>{label}</Btn>
+      {modal}
     </>
   );
 }
