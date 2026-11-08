@@ -175,8 +175,11 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                 db.commit()
             log.info("[%s] %s %s %s", r.action, task.item_type, task.title, r.detail)
 
-        # 撤回/自然结束检测（仅考试列表源——它是全量列表，行消失才有语义；
-        # 通知接口只有最近一页，消失不代表撤回）
+        # 撤回/自然结束/已交检测（考试列表源）。实测（2026-11-08 章测案例）：
+        # 该列表默认只列「未交」考试——学生交卷后行直接消失！因此行消失的语义：
+        #   考试已结束（exam_end 已过）     → close_ended（静默完成）
+        #   考试未结束但行消失             → 已交卷 → mark_submitted（绝不是撤回）
+        #   （真正的撤回目前无独立信号，宁可不误判）
         from json import loads as _loads
         from datetime import datetime as _dt, timezone as _tz
         present_rows = {t.provider_item_id: t for t in all_tasks
@@ -193,10 +196,14 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                 ended = end is not None and _dt.fromisoformat(end) <= _dt.now(_tz.utc)
             except (ValueError, TypeError):
                 ended = False
-            r2 = engine.close_ended(st) if ended \
-                else engine.handle_withdrawn(st, settings.withdrawn_strategy)
-            stats["withdrawn"] = stats.get("withdrawn", 0) + 1
-            log.info("[%s] 撤回/结束检测：%s %s", r2.action, st.title, r2.detail)
+            if ended:
+                r2 = engine.close_ended(st)
+                stats["withdrawn"] = stats.get("withdrawn", 0) + 1
+            else:
+                # 未结束而消失 = 已交卷（列表默认筛「未交」）
+                r2 = engine.mark_submitted(st)
+                stats["submitted"] = stats.get("submitted", 0) + 1
+            log.info("[%s] 考试列表消失检测：%s %s", r2.action, st.title, r2.detail)
 
         # 提交状态处理（FR-3.11）：「已交」标注按 课程+标题 传播到活跃任务
         # （可能是被去重保留的通知源任务）；手机作业列表/考试列表都走此通道

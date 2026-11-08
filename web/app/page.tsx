@@ -37,6 +37,7 @@ export default function Dashboard() {
 
   const act = async (id: number, op: "delete" | "restore") => {
     await post(`/tasks/${id}/${op}`).catch(() => {});
+    if (op === "delete") setShowTrash(true);  // 删除后立即展开回收站，恢复键触手可及
     load();
   };
 
@@ -175,8 +176,9 @@ export default function Dashboard() {
       <Section
         title="最近完成"
         right={
-          <Btn onClick={() => setShowTrash((v) => !v)}>
-            回收站{d?.recent_deleted?.length ? `（${d.recent_deleted.length}）` : ""}
+          <Btn tone={d?.recent_deleted?.length ? "primary" : "ghost"}
+            onClick={() => setShowTrash((v) => !v)}>
+            ↩ 回收站{d?.recent_deleted?.length ? `（${d.recent_deleted.length}）可恢复` : ""}
           </Btn>
         }
       >
