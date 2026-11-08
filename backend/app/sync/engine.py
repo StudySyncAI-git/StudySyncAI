@@ -462,6 +462,12 @@ class SyncEngine:
             if state in ("deleted", "completed"):
                 m.remote_status = state
                 m.status = "orphaned" if state == "deleted" else m.status
+                # 状态联动（修「已完成仍在首页挂着」）：对端已完成的任务，
+                # 本地状态同步为 submitted——首页/待办统计随即不再计入
+                if state == "completed":
+                    st_r = self.db.get(SourceTask, m.source_task_id)
+                    if st_r is not None and st_r.status in ("synced", "recorded"):
+                        st_r.status = "submitted"
                 stats[state] += 1
                 log.info("对账：%s 在对端被%s（尊重用户操作）",
                          m.ms_task_id[:16], "删除" if state == "deleted" else "完成")

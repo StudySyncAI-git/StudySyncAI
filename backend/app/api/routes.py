@@ -109,6 +109,20 @@ def dashboard() -> dict:
             "course": (db.get(Course, t.course_id).name if t.course_id else ""),
             "due_at": (json.loads(t.raw_json or "{}").get("due_at") if t.raw_json else None),
         } for t in upcoming[:12]],
+        "recent_done": [{
+            "id": t.id, "title": t.title, "item_type": t.item_type,
+            "status": t.status,
+            "course": (db.get(Course, t.course_id).name if t.course_id else ""),
+        } for t in db.scalars(select(SourceTask).where(
+            SourceTask.status.in_(["submitted", "ended"]))
+            .order_by(SourceTask.last_seen_at.desc()).limit(10)).all()],
+        "recent_deleted": [{
+            "id": t.id, "title": t.title, "item_type": t.item_type,
+            "status": t.status,
+            "course": (db.get(Course, t.course_id).name if t.course_id else ""),
+        } for t in db.scalars(select(SourceTask).where(
+            SourceTask.status == "deleted")
+            .order_by(SourceTask.last_seen_at.desc()).limit(10)).all()],
         "last_sync_at": str(last_poll) if last_poll else None,
     }
 
@@ -302,6 +316,46 @@ def task_complete(st_id: int) -> dict:
         return {"action": "skipped", "detail": "已标记提交（无待办）"}
     r = SyncEngine(db, GraphClient(s), s.todo_list_name).mark_submitted(st)
     return {"action": r.action, "detail": r.detail}
+
+
+@router.post("/tasks/{st_id}/delete")
+def task_delete(st_id: int) -> dict:
+    """软删除（本地视图移除；可恢复）。记录原状态供一键还原。"""
+    import json as _j
+
+    db = make_session()
+    st = db.get(SourceTask, st_id)
+    if st is None:
+        return {"error": "not_found"}
+    try:
+        payload = _j.loads(st.raw_json or "{}")
+    except ValueError:
+        payload = {}
+    payload["_prev_status"] = st.status
+    st.raw_json = _j.dumps(payload, ensure_ascii=False)
+    st.status = "deleted"
+    db.commit()
+    return {"action": "deleted", "detail": st.title}
+
+
+@router.post("/tasks/{st_id}/restore")
+def task_restore(st_id: int) -> dict:
+    """一键恢复误删任务（还原删除前状态）。"""
+    import json as _j
+
+    db = make_session()
+    st = db.get(SourceTask, st_id)
+    if st is None or st.status != "deleted":
+        return {"error": "not_found_or_not_deleted"}
+    try:
+        payload = _j.loads(st.raw_json or "{}")
+        prev = payload.pop("_prev_status", "ignored")
+        st.raw_json = _j.dumps(payload, ensure_ascii=False)
+    except ValueError:
+        prev = "ignored"
+    st.status = prev
+    db.commit()
+    return {"action": "restored", "detail": f"{st.title} → {prev}"}
 
 
 @router.post("/tasks/{st_id}/resync")

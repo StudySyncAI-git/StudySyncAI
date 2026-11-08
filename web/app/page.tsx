@@ -5,6 +5,10 @@ import { api, fmtDue, post } from "@/lib/api";
 import { Btn, CheckCircle, Section, StatusPill, TypeBadge } from "@/components/ui";
 import { AddTaskButton } from "@/components/add-task";
 
+interface DoneItem {
+  id: number; title: string; item_type: string; status: string; course: string;
+}
+
 interface Dash {
   courses: number;
   source_tasks: number;
@@ -14,6 +18,8 @@ interface Dash {
   by_status: Record<string, number>;
   recent_synced: { id: number; title: string; item_type: string; status: string;
     course: string; due_at: string | null }[];
+  recent_done?: DoneItem[];
+  recent_deleted?: DoneItem[];
   last_sync_at: string | null;
 }
 
@@ -27,6 +33,12 @@ export default function Dashboard() {
   const [d, setD] = useState<Dash | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
+  const [showTrash, setShowTrash] = useState(false);
+
+  const act = async (id: number, op: "delete" | "restore") => {
+    await post(`/tasks/${id}/${op}`).catch(() => {});
+    load();
+  };
 
   const load = useCallback(
     () => api<Dash>("/dashboard")
@@ -154,6 +166,57 @@ export default function Dashboard() {
           ) : (
             <div className="px-4 py-10 text-center text-sm text-[var(--ink-dim)]">
               还没有同步的任务——点击上方「立即采集一轮」试试
+            </div>
+          )}
+        </div>
+      </Section>
+
+      {/* 最近完成：粉灰划线 + 删除键；删除可从回收站一键恢复 */}
+      <Section
+        title="最近完成"
+        right={
+          <Btn onClick={() => setShowTrash((v) => !v)}>
+            回收站{d?.recent_deleted?.length ? `（${d.recent_deleted.length}）` : ""}
+          </Btn>
+        }
+      >
+        {showTrash && (
+          <div className="glass-panel mb-2 rounded-2xl px-2 py-1">
+            {d?.recent_deleted?.length ? d.recent_deleted.map((t) => (
+              <div key={t.id} className="flex items-center gap-3 rounded-xl px-4 py-2.5">
+                <span className="min-w-0 flex-1 truncate text-xs text-[var(--ink-dim)]">
+                  {t.title}
+                </span>
+                <Btn tone="primary" onClick={() => act(t.id, "restore")}>恢复</Btn>
+              </div>
+            )) : (
+              <div className="px-4 py-6 text-center text-xs text-[var(--ink-dim)]">
+                回收站是空的——删除的任务会在这里等着你反悔
+              </div>
+            )}
+          </div>
+        )}
+        <div className="glass-panel rounded-2xl px-2 py-1">
+          {d?.recent_done?.length ? d.recent_done.map((t) => (
+            <div key={t.id}
+              className="group flex items-center gap-3 rounded-xl px-4 py-2.5 transition-colors hover:bg-white/5">
+              <span className="text-xs text-[var(--ink-dim)] opacity-60">
+                {t.status === "ended" ? "已截止" : "已提交"}
+              </span>
+              <TypeBadge type={t.item_type} />
+              <span className="min-w-0 flex-1 truncate text-sm text-[var(--ink-dim)] opacity-70 line-through">
+                <span className="no-underline opacity-70">{t.course}</span>
+                <span className="mx-2 opacity-40">·</span>
+                {t.title}
+              </span>
+              <button onClick={() => act(t.id, "delete")} title="删除（可从回收站恢复）"
+                className="shrink-0 rounded-md px-2 py-1 text-xs text-[var(--ink-dim)] opacity-0 transition-all hover:bg-[var(--c-exam)]/15 hover:text-[var(--c-exam)] group-hover:opacity-100">
+                ✕
+              </button>
+            </div>
+          )) : (
+            <div className="px-4 py-8 text-center text-xs text-[var(--ink-dim)]">
+              还没有做完的任务
             </div>
           )}
         </div>
