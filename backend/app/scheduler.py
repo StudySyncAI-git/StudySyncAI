@@ -143,9 +143,14 @@ def start_scheduler() -> BackgroundScheduler | None:
     sched.add_job(
         reminder_job, "interval", seconds=60, max_instances=1, coalesce=True,
         id="reminders", name="deadline-reminders")
+    # 博客快照每日导出（未配置博客目录时 job 内部自动跳过）
+    from app.sync.blog_export import blog_export_job
+    sched.add_job(
+        blog_export_job, "cron", hour=0, minute=15,
+        max_instances=1, coalesce=True, id="blog-export", name="blog-snapshot")
     sched.start()
     log.info("调度器已启动：poll=%dmin(±30s) / retry=60s / reconcile=1h(delta)+每日04:30(full)"
-             " / reminders=60s，夜间 %d-%d 点降频为 %d 分钟",
+             " / reminders=60s / blog-export=每日00:15，夜间 %d-%d 点降频为 %d 分钟",
              s.poll_interval_minutes, s.quiet_start, s.quiet_end,
              s.poll_interval_night_minutes)
     return sched

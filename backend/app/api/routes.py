@@ -1158,3 +1158,30 @@ def center_todo_import(body: dict) -> dict:
         imported += 1
     db.commit()
     return {"ok": True, "imported": imported, "skipped": skipped, "course": course.name}
+
+
+# ---------------- 博客联动（脱敏快照导出，V2.0） ----------------
+
+@router.get("/blog/config")
+def blog_config_get() -> dict:
+    from app.sync.blog_export import get_blog_path
+    return {"path": get_blog_path(make_session())}
+
+
+@router.post("/blog/config")
+def blog_config_post(body: dict) -> dict:
+    from pathlib import Path
+
+    from app.sync.blog_export import set_blog_path
+
+    path = str(body.get("path", "")).strip()
+    if path and not Path(path).is_dir():
+        return {"ok": False, "error": f"目录不存在：{path}"}
+    set_blog_path(make_session(), path)
+    return {"ok": True, "path": path}
+
+
+@router.post("/blog/export")
+def blog_export_post() -> dict:
+    from app.sync.blog_export import export_snapshot
+    return export_snapshot(make_session())
