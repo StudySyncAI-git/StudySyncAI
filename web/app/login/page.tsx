@@ -8,13 +8,15 @@ interface CxState {
   profile?: { name?: string; platform?: string; avatar?: string };
 }
 interface MsState { authed: boolean; flow: { status: string; user_code: string; url: string; msg: string; }; }
+interface CxAuthed { has_session: boolean; profile?: { name?: string; platform?: string; avatar?: string }; }
 
 export default function Login() {
   const [cx, setCx] = useState<CxState | null>(null);
   const [ms, setMs] = useState<MsState | null>(null);
+  const [cxAuthed, setCxAuthed] = useState<CxAuthed | null>(null);
 
   const loadStatus = useCallback(() => {
-    api<{ has_session: boolean }>("/auth/chaoxing/status").then(() => {}).catch(() => {});
+    api<CxAuthed>("/auth/chaoxing/status").then(setCxAuthed).catch(() => {});
     api<CxState>("/auth/chaoxing/qr/poll").then(setCx).catch(() => {});
     api<MsState>("/auth/microsoft/status").then(setMs).catch(() => {});
   }, []);
@@ -59,7 +61,7 @@ export default function Login() {
       <h1 className="mb-8 text-center text-xl font-semibold">账号连接</h1>
 
       {/* 签名时刻：扫码悬浮玻璃卡 */}
-      <div className="glass-panel mx-auto mb-8 w-88 max-w-full rounded-3xl p-8 text-center">
+      <div id="cx-qr-card" className="glass-panel mx-auto mb-8 w-88 max-w-full rounded-3xl p-8 text-center">
         <div className="mb-1 text-sm font-medium">学习通</div>
         <div className="mb-5 text-xs text-[var(--ink-dim)]">
           扫码登录 · 不碰密码 · 不碰验证码
@@ -135,6 +137,47 @@ export default function Login() {
           <button onClick={startMs}
             className="rounded-xl bg-white/10 px-5 py-2 text-sm transition-colors hover:bg-white/16">
             {ms?.flow.status === "failed" ? "重试授权" : "开始授权"}
+          </button>
+        )}
+      </div>
+
+      {/* 学习通会话状态（仿 To Do 卡：一眼看清两个账号是否都在线） */}
+      <div className="glass-panel mt-4 rounded-2xl p-6">
+        <div className="mb-1 flex items-center gap-2 text-sm font-medium">
+          <span className={dot(!!cxAuthed?.has_session || cx?.status === "success")} />
+          超星学习通
+        </div>
+        <div className="mb-4 text-xs text-[var(--ink-dim)]">
+          采集作业 / 考试 / 通知 · 只读
+        </div>
+        {cxAuthed?.has_session || cx?.status === "success" ? (
+          <div className="flex items-center gap-3">
+            {cxAuthed?.profile?.avatar ? (
+              <img
+                src={cxAuthed.profile.avatar}
+                alt={cxAuthed.profile.name ?? "头像"}
+                referrerPolicy="no-referrer"
+                onError={(e) => { e.currentTarget.style.display = "none"; }}
+                className="h-8 w-8 rounded-full object-cover ring-1 ring-white/25"
+              />
+            ) : null}
+            <div className="text-sm text-[var(--accent)]">
+              已连接{cxAuthed?.profile?.name ? ` · ${cxAuthed.profile.name}` : ""}
+              {cxAuthed?.profile?.platform ? (
+                <span className="ml-1.5 text-xs text-[var(--ink-dim)]">
+                  （{cxAuthed.profile.platform}）
+                </span>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <button
+            onClick={() => {
+              startQr();
+              document.getElementById("cx-qr-card")?.scrollIntoView({ behavior: "smooth" });
+            }}
+            className="rounded-xl bg-white/10 px-5 py-2 text-sm transition-colors hover:bg-white/16">
+            去上方扫码连接
           </button>
         )}
       </div>

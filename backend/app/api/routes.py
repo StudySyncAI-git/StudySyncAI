@@ -342,8 +342,16 @@ def list_tasks(status: str = "", item_type: str = "", course_id: int = 0,
     if course_id:
         cond.append(SourceTask.course_id == course_id)
     if q:
-        cond.append(SourceTask.title.like(f"%{q}%"))
-    base = select(SourceTask).where(*cond) if cond else select(SourceTask)
+        # 双字段匹配：标题 + 课程名（搜「计算机」要能命中「计算机导论A」的作业）
+        from sqlalchemy import or_
+
+        like = f"%{q}%"
+        cond.append(or_(SourceTask.title.like(like), Course.name.like(like)))
+    base = select(SourceTask)
+    if q:
+        base = base.outerjoin(Course, SourceTask.course_id == Course.id)
+    if cond:
+        base = base.where(*cond)
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     # 活跃优先：待同步/已同步 > 待确认 > 已入库 > 已提交/结束 > 其余；同级按最近活动
     from sqlalchemy import case

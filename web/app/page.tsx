@@ -172,7 +172,7 @@ export default function Dashboard() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <form onSubmit={(e) => { e.preventDefault(); goSearch(); }}
-              className="flex items-center gap-2 rounded-xl bg-white/8 px-3 py-1.5 transition-colors focus-within:bg-white/14 focus-within:shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.35)]">
+              className="flex items-center gap-2 rounded-xl bg-[color-mix(in_srgb,var(--ink)_8%,transparent)] px-3 py-1.5 transition-colors focus-within:bg-[color-mix(in_srgb,var(--ink)_14%,transparent)] focus-within:shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.35)]">
               <span className="text-xs opacity-50">🔍</span>
               <input value={q} onChange={(e) => setQ(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); goSearch(); } }}
@@ -202,7 +202,7 @@ export default function Dashboard() {
               return (
               <div
                 key={t.id}
-                className="flex items-center gap-3 rounded-xl px-4 py-3 transition-colors hover:bg-white/5"
+                className="flex items-center gap-3 rounded-xl px-4 py-3 transition-colors hover:bg-[var(--accent)]/8"
               >
                 <CheckCircle done={done} onCheck={() =>
                   post(`/tasks/${t.id}/complete`).then(load).catch(() => {})} />
@@ -256,7 +256,7 @@ export default function Dashboard() {
         <div className="glass-panel rounded-2xl px-2 py-1">
           {d?.recent_done?.length ? d.recent_done.map((t) => (
             <div key={t.id}
-              className="group flex items-center gap-3 rounded-xl px-4 py-2.5 transition-colors hover:bg-white/5">
+              className="group flex items-center gap-3 rounded-xl px-4 py-2.5 transition-colors hover:bg-[var(--accent)]/8">
               <span className="text-xs text-[var(--ink-dim)] opacity-60">
                 {t.status === "ended" ? "已截止" : "已提交"}
               </span>
