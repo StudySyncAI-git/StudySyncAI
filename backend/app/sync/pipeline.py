@@ -114,6 +114,9 @@ def enrich_notice(task: CanonicalTask, llm, settings: Settings):
 
 def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
               llm=None) -> dict:
+    # 生效配置 = .env + 设置页覆盖（AI 开关/模型/频率等界面改动即刻作用）
+    from app.core.settings_service import effective_settings
+    settings = effective_settings(db, settings)
     provider = ChaoxingProvider(
         ChaoxingHTTP(min_interval=settings.http_min_interval))
     engine = SyncEngine(

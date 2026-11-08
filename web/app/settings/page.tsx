@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api, put } from "@/lib/api";
+import { api, post, put } from "@/lib/api";
 import { Btn, Section } from "@/components/ui";
 
 interface SettingsResp {
@@ -31,6 +31,10 @@ export default function Settings() {
   const [data, setData] = useState<SettingsResp | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState("");
+  const [ai, setAi] = useState({
+    base_url: "https://aihubmix.com/v1", model: "gpt-4o-mini", api_key: "",
+    key_set: false, enabled: false, busy: false, ok: false, msg: "",
+  });
 
   useEffect(() => {
     api<SettingsResp>("/settings").then((d) => {
@@ -38,7 +42,39 @@ export default function Settings() {
       setForm(Object.fromEntries(
         Object.entries(d.settings).map(([k, v]) => [k, String(v)])));
     }).catch(() => {});
+    api<{ key_set: boolean; base_url: string; model: string; enabled: boolean }>(
+      "/ai/status").then((s) => {
+      setAi((prev) => ({ ...prev, base_url: s.base_url, model: s.model,
+        key_set: s.key_set, enabled: s.enabled }));
+    }).catch(() => {});
   }, []);
+
+  const saveAi = async () => {
+    setAi({ ...ai, busy: true, msg: "" });
+    const body: Record<string, unknown> = { base_url: ai.base_url, model: ai.model };
+    if (ai.api_key) body.api_key = ai.api_key;
+    const r = await put<string[]>("/ai/config", body)
+      .catch(() => [] as string[]);
+    setAi({ ...ai, busy: false, ok: r.length > 0,
+      msg: r.length ? `已保存：${r.join("、")}` : "保存失败" });
+    api<{ key_set: boolean }>("/ai/status")
+      .then((s) => setAi((p) => ({ ...p, key_set: s.key_set })))
+      .catch(() => {});
+  };
+
+  const testAi = async () => {
+    setAi({ ...ai, busy: true, msg: "测试中…" });
+    interface TestResp { ok: boolean; detail?: string; error?: string }
+    const r = await post<TestResp>("/ai/test")
+      .catch((e: Error): TestResp => ({ ok: false, error: e.message }));
+    setAi({ ...ai, busy: false, ok: r.ok, msg: r.ok ? (r.detail ?? "成功") : (r.error ?? "失败") });
+  };
+
+  const toggleAi = async () => {
+    const next = !ai.enabled;
+    setAi({ ...ai, enabled: next });
+    await put("/ai/config", { enabled: next }).catch(() => {});
+  };
 
   const save = async () => {
     const body: Record<string, unknown> = {};
@@ -97,6 +133,59 @@ export default function Settings() {
             <Btn tone="primary" onClick={save}>保存设置</Btn>
             {msg && <span className="ml-3 text-xs text-[var(--accent)]">{msg}</span>}
           </div>
+        </div>
+      </Section>
+
+      <Section title="AI 接口（老师手写通知的智能解析）">
+        <div className="glass-panel flex flex-col gap-4 rounded-2xl p-6">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-dim)]">
+                接口地址（OpenAI 兼容）
+              </label>
+              <input value={ai.base_url}
+                onChange={(e) => setAi({ ...ai, base_url: e.target.value })}
+                placeholder="https://aihubmix.com/v1"
+                className="w-full rounded-lg bg-white/8 px-3 py-2 text-sm outline-none focus:bg-white/12" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-dim)]">模型</label>
+              <input value={ai.model}
+                onChange={(e) => setAi({ ...ai, model: e.target.value })}
+                placeholder="gpt-4o-mini"
+                className="w-full rounded-lg bg-white/8 px-3 py-2 text-sm outline-none focus:bg-white/12" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs text-[var(--ink-dim)]">
+                API Key（只存本机凭据管理器{ai.key_set ? "，已配置——留空保存则清除" : ""}）
+              </label>
+              <input type="password" value={ai.api_key}
+                onChange={(e) => setAi({ ...ai, api_key: e.target.value })}
+                placeholder={ai.key_set ? "••••••（已保存）" : "sk-..."}
+                className="w-full rounded-lg bg-white/8 px-3 py-2 text-sm outline-none focus:bg-white/12" />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Btn tone="primary" onClick={saveAi} disabled={ai.busy}>
+              {ai.busy ? "处理中…" : "保存 AI 配置"}
+            </Btn>
+            <Btn onClick={testAi} disabled={ai.busy}>测试连接</Btn>
+            <button onClick={toggleAi}
+              className={`rounded-lg px-3 py-1.5 text-xs transition-colors ${
+                ai.enabled ? "bg-[var(--accent)]/20 text-[var(--ink)]"
+                  : "text-[var(--ink-dim)] hover:bg-white/8"}`}>
+              {ai.enabled ? "● AI 解析已开启" : "○ AI 解析已关闭"}
+            </button>
+            {ai.msg && (
+              <span className={`text-xs ${ai.ok ? "text-[var(--accent)]" : "text-[var(--c-exam)]"}`}>
+                {ai.msg}
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] leading-relaxed text-[var(--ink-dim)]">
+            AI 只用于解析老师手写通知（系统模板通知不经过 AI）；AI 给出的时间必须通过确定性校验才会生效，
+            拿不准的进「AI 解析」页人工确认。推荐 AIHubMix（aihubmix.com），任何 OpenAI 兼容服务均可。
+          </p>
         </div>
       </Section>
 

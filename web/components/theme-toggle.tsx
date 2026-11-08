@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 const KEY = "ss-theme";
 const THEMES = [
   { id: "", label: "樱粉夜色", swatch: "#ff7ca2" },
-  { id: "light", label: "鼠尾草晨光", swatch: "#ccddb0" },
+  { id: "light", label: "麦金晴昼", swatch: "#dec68a" },
 ];
 
 export function ThemeToggle() {

@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
 
 from app.core.config import get_settings
+from app.core.settings_service import effective_settings
 from app.db import make_session
 from app.models import Course, ParseRecord, SourceTask, SyncRecord, TodoTask, UserSetting
 
@@ -23,13 +24,7 @@ router = APIRouter(prefix="/api")
 
 # ---------------- 设置（.env 基线 + user_settings 覆盖） ----------------
 
-SETTINGS_WHITELIST = {
-    "poll_enabled", "poll_interval_minutes", "poll_interval_night_minutes",
-    "quiet_start", "quiet_end", "withdrawn_strategy", "respect_remote_deletes",
-    "reconcile_enabled", "ai_enabled", "llm_model", "confidence_threshold",
-    "todo_list_name", "notice_pages", "http_min_interval", "log_level",
-    "reminder_enabled", "reminder_sound",
-}
+from app.core.settings_service import SETTINGS_WHITELIST  # noqa: E402,F401
 
 
 def _overrides(db) -> dict:
@@ -125,6 +120,93 @@ def dashboard() -> dict:
             .order_by(SourceTask.last_seen_at.desc()).limit(10)).all()],
         "last_sync_at": str(last_poll) if last_poll else None,
     }
+
+
+# ---------------- AI 接口自助配置（FR-7.5）----------------
+
+@router.get("/ai/status")
+def ai_status() -> dict:
+    from app.core import security
+    from app.parser.llm import LLMClient
+
+    db = make_session()
+    s = effective_settings(db)
+    key = security.get_secret(security.K_AI_KEY) or s.aihubmix_api_key
+    return {
+        "key_set": bool(key),
+        "base_url": s.aihubmix_base_url,
+        "model": s.llm_model,
+        "enabled": s.ai_enabled,
+        "ready": bool(key) and s.ai_enabled,
+    }
+
+
+@router.post("/ai/config")
+def ai_config(body: dict) -> dict:
+    """保存 AI 接口配置：Base URL / 模型入设置覆盖，API Key 入凭据管理器。"""
+    from app.core import security
+
+    db = make_session()
+    ov = _overrides(db)
+    changed = []
+    if body.get("base_url"):
+        ov["aihubmix_base_url"] = str(body["base_url"]).rstrip("/")
+        changed.append("base_url")
+    if body.get("model"):
+        ov["llm_model"] = str(body["model"]).strip()
+        changed.append("model")
+    if "api_key" in body:
+        k = str(body.get("api_key") or "").strip()
+        if k:
+            security.set_secret(security.K_AI_KEY, k)
+            changed.append("api_key(已存入凭据管理器)")
+        else:  # 空值=清除
+            security.delete_secret(security.K_AI_KEY)
+            changed.append("api_key(已清除)")
+    if "enabled" in body:
+        ov["ai_enabled"] = bool(body["enabled"])
+        changed.append("enabled")
+    db.merge(UserSetting(key="overrides", value=json.dumps(ov, ensure_ascii=False)))
+    db.commit()
+    return {"saved": changed}
+
+
+@router.post("/ai/test")
+def ai_test() -> dict:
+    """连通性测试：优先 GET /models（零 token），失败则发一条最小对话。"""
+    import httpx
+
+    db = make_session()
+    s = effective_settings(db)
+    from app.core import security
+    key = security.get_secret(security.K_AI_KEY) or s.aihubmix_api_key
+    if not key:
+        return {"ok": False, "error": "尚未配置 API Key"}
+    headers = {"Authorization": f"Bearer {key}"}
+    try:
+        r = httpx.get(f"{s.aihubmix_base_url}/models", headers=headers, timeout=20)
+        if r.status_code == 200:
+            n = len(r.json().get("data", []))
+            return {"ok": True, "method": "models",
+                    "detail": f"连接成功，可用模型 {n} 个"}
+        detail = f"/models HTTP {r.status_code}: {r.text[:120]}"
+    except httpx.HTTPError as e:
+        detail = f"/models 请求异常: {e}"
+    # 回退：最小 chat
+    try:
+        r2 = httpx.post(
+            f"{s.aihubmix_base_url}/chat/completions", headers=headers, timeout=60,
+            json={"model": s.llm_model, "messages": [
+                {"role": "user", "content": "回复两个字：正常"}],
+                "max_tokens": 10})
+        if r2.status_code == 200:
+            return {"ok": True, "method": "chat",
+                    "detail": f"对话成功（模型 {s.llm_model}）："
+                              + r2.json()["choices"][0]["message"]["content"][:30]}
+        return {"ok": False,
+                "error": f"chat HTTP {r2.status_code}: {r2.text[:160]} | {detail}"}
+    except (httpx.HTTPError, KeyError) as e:
+        return {"ok": False, "error": f"chat 异常: {e} | {detail}"}
 
 
 @router.post("/poll")
