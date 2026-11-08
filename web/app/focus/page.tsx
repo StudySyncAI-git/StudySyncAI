@@ -20,6 +20,20 @@ interface CourseLite { id: number; name: string }
 const LEVEL_ALPHA = [0, 0.25, 0.45, 0.68, 0.95];
 const PRESETS = [25, 45, 90];
 
+/* 会话持久化：跳到站内其他页面会卸载本组件，计时状态全丢（回来归零）。
+   把起点/累计暂停/目标存进 localStorage，回到本页按时间戳精确恢复 ——
+   真实秒表语义：人在别的页面/关掉浏览器再开，专注照常计时。 */
+const SK = "focus:session";
+interface SavedSession {
+  start: number; pausedTotal: number; pausedAt: number; target: number; running: boolean;
+}
+const saveSession = (s: SavedSession) => {
+  try { localStorage.setItem(SK, JSON.stringify(s)); } catch { /* 私隐模式等存不进就算了 */ }
+};
+const clearSession = () => {
+  try { localStorage.removeItem(SK); } catch { /* 同上 */ }
+};
+
 const p2 = (n: number) => String(n).padStart(2, "0");
 const fmtSec = (s: number) => s >= 3600
   ? `${Math.floor(s / 3600)}:${p2(Math.floor((s % 3600) / 60))}:${p2(s % 60)}`
@@ -75,6 +89,31 @@ export default function Focus() {
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
   }, [phase]);
 
+  // 回到本页：恢复进行中的计时（浏览器重启也能接上；超 24h 的残留视为早已放弃）
+  useEffect(() => {
+    let s: SavedSession | null = null;
+    try { s = JSON.parse(localStorage.getItem(SK) || "null") as SavedSession | null; } catch { /* 损坏当没有 */ }
+    if (!s || !s.start) return;
+    const now = Date.now();
+    const elapsed = Math.max(0,
+      Math.floor(((s.running ? now : s.pausedAt || now) - s.start - s.pausedTotal) / 1000));
+    if (elapsed > 86400) { clearSession(); return; }
+    startRef.current = s.start;
+    pausedTotalRef.current = s.pausedTotal;
+    setTarget(s.target || 0);
+    setStartEpoch(s.start);
+    if (s.running) {
+      pausedAtRef.current = 0;
+      setPhase("run"); // interval effect 立即 tick 一次，表针直接校到正确位置
+    } else {
+      // 暂停中恢复：把暂停期间流逝的墙钟并入累计暂停，表针冻结在按下暂停那一刻
+      pausedTotalRef.current += Math.max(0, now - (s.pausedAt || now));
+      pausedAtRef.current = now;
+      setSec(elapsed);
+      setPhase("pause");
+    }
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -98,6 +137,7 @@ export default function Focus() {
   }, []);
 
   const reset = () => {
+    clearSession();
     setPhase("idle"); setSec(0); setTarget(0);
     setSaveCourse(""); setSaveNote("");
   };
@@ -109,6 +149,7 @@ export default function Focus() {
       reset();
       return;
     }
+    clearSession(); // 进入保存阶段即视为计时结束，别再恢复
     setPhase("save");
   };
 
@@ -284,6 +325,7 @@ export default function Focus() {
                       pausedAtRef.current = 0;
                       setStartEpoch(startRef.current);
                       setSec(0); setPhase("run");
+                      saveSession({ start: startRef.current, pausedTotal: 0, pausedAt: 0, target, running: true });
                     }}
                       className="w-full rounded-xl bg-[var(--accent)]/20 px-4 py-2.5 text-sm shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.4)] transition-colors hover:bg-[var(--accent)]/30">
                       ▶ 开始专注
@@ -293,6 +335,10 @@ export default function Focus() {
                     <div className="flex gap-2">
                       <button onClick={() => {
                         pausedAtRef.current = Date.now();
+                        saveSession({
+                          start: startRef.current, pausedTotal: pausedTotalRef.current,
+                          pausedAt: pausedAtRef.current, target, running: false,
+                        });
                         setPhase("pause");
                       }}
                         className="flex-1 rounded-xl bg-white/8 px-4 py-2 text-sm transition-colors hover:bg-white/12">
@@ -311,6 +357,10 @@ export default function Focus() {
                           pausedTotalRef.current += Date.now() - pausedAtRef.current;
                           pausedAtRef.current = 0;
                         }
+                        saveSession({
+                          start: startRef.current, pausedTotal: pausedTotalRef.current,
+                          pausedAt: 0, target, running: true,
+                        });
                         setPhase("run");
                       }}
                         className="flex-1 rounded-xl bg-[var(--accent)]/20 px-4 py-2 text-sm shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.4)] transition-colors hover:bg-[var(--accent)]/30">
