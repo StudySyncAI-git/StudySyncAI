@@ -40,20 +40,37 @@ _STAGE_LABEL = {"3h": "3 小时", "2h": "2 小时", "1h": "1 小时", "15m": "15
 
 # ---------------- 声音与通知 ----------------
 
+def play_asset(filename: str, alias: str = "ssSnd") -> None:
+    """播放 data/ 目录下的音频资产（mp3/wav，MCI）；失败静默。"""
+    path = BACKEND_DIR / "data" / filename
+    if not path.exists():
+        return
+    try:
+        import ctypes
+        w = ctypes.windll.winmm
+        w.mciSendStringW(f"close {alias}", None, 0, None)
+        if w.mciSendStringW(f'open "{path}" type mpegvideo alias {alias}',
+                            None, 0, None) == 0:
+            w.mciSendStringW(f"play {alias}", None, 0, None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def toast(title: str, body: str) -> None:
+    """Windows Toast（进通知中心）；失败仅记日志。"""
+    try:
+        from windows_toasts import WindowsToaster
+        toaster = WindowsToaster("StudySync AI")
+        toaster.show_toast(toaster.text_toast(title, body))
+    except Exception as e:  # noqa: BLE001
+        log.info("Toast 不可用: %s", e)
+
+
 def _play_sound() -> None:
-    """自定义提示音（mp3，MCI）；缺失回落系统蜂鸣。"""
-    path = BACKEND_DIR / "data" / "reminder.mp3"
-    if path.exists():
-        try:
-            import ctypes
-            w = ctypes.windll.winmm
-            w.mciSendStringW("close ssRem", None, 0, None)
-            if w.mciSendStringW(f'open "{path}" type mpegvideo alias ssRem',
-                                None, 0, None) == 0:
-                w.mciSendStringW("play ssRem", None, 0, None)
-                return
-        except Exception:  # noqa: BLE001
-            pass
+    """提醒提示音（自定义 mp3 → 系统蜂鸣兜底）。"""
+    if (BACKEND_DIR / "data" / "reminder.mp3").exists():
+        play_asset("reminder.mp3", "ssRem")
+        return
     try:
         import winsound
         winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)

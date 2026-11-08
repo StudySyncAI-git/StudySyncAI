@@ -590,6 +590,17 @@ class SyncEngine:
         st.status = "synced"
         self.db.commit()
         log.info("created todo task: %s → %s", st.title, remote["id"])
+        # 新任务到手：播放音效 + 系统通知（所有创建路径统一经过此处）
+        try:
+            from app.sync.reminders import play_asset, toast
+            play_asset("new_task.mp3", "ssNew")
+            due_txt = ""
+            if t.due_at:
+                due_txt = f"\n截止：{t.due_at.astimezone():%m-%d %H:%M}（本地时间）"
+            toast(f"🎉 新任务：{st.title[:32]}",
+                  f"{course_name}{due_txt}")
+        except Exception:  # noqa: BLE001  通知失败不影响同步
+            pass
         return SyncResult("created", st.id, remote["id"])
 
     def _update(self, st: SourceTask, mapping: TodoTask, course_name: str,
