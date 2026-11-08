@@ -53,7 +53,7 @@ export default function Settings() {
     setAi({ ...ai, busy: true, msg: "" });
     const body: Record<string, unknown> = { base_url: ai.base_url, model: ai.model };
     if (ai.api_key) body.api_key = ai.api_key;
-    const r = await put<string[]>("/ai/config", body)
+    const r = await post<string[]>("/ai/config", body)
       .catch(() => [] as string[]);
     setAi({ ...ai, busy: false, ok: r.length > 0,
       msg: r.length ? `已保存：${r.join("、")}` : "保存失败" });

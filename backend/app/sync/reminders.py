@@ -1,15 +1,21 @@
-"""本地提醒引擎：截止前多档倒计时提醒（Windows Toast + 提示音）。
+"""系统级提醒：OS 计划任务驱动（主程序是否运行都会响）。
 
-档位（PRD「截止之前不断提醒」+ FR-3.10 精神）：
-  作业/测验：截止前 24h → 6h → 1h
-  考试：     开考前 3天 → 1天 → 3小时 → 30分钟
-去重：user_settings 记录 rm:{task_id}:{档位}，每档只发一次。
-声音：winsound 系统提示音（可关闭 REMINDER_SOUND=0）；Toast 失败不影响声音/日志。
+架构（2026-11-08 按用户需求重构）：
+  注册：check_reminders() 每分钟巡检——为每个「进行中且有截止时间」的任务注册
+        4 个一次性计划任务（截止前 3小时/2小时/1小时/15分钟），到点由
+        Windows 直接运行 scripts/reminder_fire.py（pythonw 无窗口）：
+        播放自定义提示音 + Toast（进 Windows 通知中心）。
+  撤销：任务完成/结束/删除时注销其全部计划任务；截止时间变更则重注册。
+  状态：user_settings 键 rj:{id} 记录已注册的截止时间（变化即重注册）。
+
+StudySync 主程序关闭不影响已注册的提醒——由操作系统保证触发。
 """
 from __future__ import annotations
 
 import logging
+import subprocess
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,36 +24,26 @@ from app.models import Course, SourceTask, UserSetting
 
 log = logging.getLogger("sync.reminders")
 
-REMINDER_OFFSETS: dict[str, list[tuple[str, timedelta]]] = {
-    "homework": [("24h", timedelta(hours=24)), ("6h", timedelta(hours=6)),
-                 ("1h", timedelta(hours=1))],
-    "quiz": [("24h", timedelta(hours=24)), ("6h", timedelta(hours=6)),
-             ("1h", timedelta(hours=1))],
-    "exam": [("3d", timedelta(days=3)), ("1d", timedelta(days=1)),
-             ("3h", timedelta(hours=3)), ("30m", timedelta(minutes=30))],
-}
-# 档位显示名
-_OFFSET_LABEL = {"24h": "24 小时", "6h": "6 小时", "1h": "1 小时",
-                 "3d": "3 天", "1d": "1 天", "3h": "3 小时", "30m": "30 分钟"}
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+PYTHONW = BACKEND_DIR / ".venv" / "Scripts" / "pythonw.exe"
+FIRE_SCRIPT = BACKEND_DIR / "scripts" / "reminder_fire.py"
+
+# 提醒档位（用户定义）：截止前 3h / 2h / 1h / 15min
+REMINDER_STAGES: list[tuple[str, timedelta]] = [
+    ("3h", timedelta(hours=3)),
+    ("2h", timedelta(hours=2)),
+    ("1h", timedelta(hours=1)),
+    ("15m", timedelta(minutes=15)),
+]
+_STAGE_LABEL = {"3h": "3 小时", "2h": "2 小时", "1h": "1 小时", "15m": "15 分钟"}
 
 
-def _naive_utc(d: datetime) -> datetime:
-    return d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo else d
-
-
-def _sent_key(st_id: int, tag: str) -> str:
-    return f"rm:{st_id}:{tag}"
-
-
-SOUND_FILE = "data/reminder.mp3"  # 相对 backend 运行目录；自定义提示音
-
+# ---------------- 声音与通知 ----------------
 
 def _play_sound() -> None:
-    """自定义提示音（mp3，MCI 播放）；文件缺失或失败回落系统蜂鸣。"""
-    import os
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))), "data", "reminder.mp3")
-    if os.path.exists(path):
+    """自定义提示音（mp3，MCI）；缺失回落系统蜂鸣。"""
+    path = BACKEND_DIR / "data" / "reminder.mp3"
+    if path.exists():
         try:
             import ctypes
             w = ctypes.windll.winmm
@@ -65,64 +61,116 @@ def _play_sound() -> None:
         pass
 
 
-def _notify(title: str, body: str, sound: bool) -> None:
-    """Windows Toast + 自定义提示音；任何失败仅记日志。"""
-    if sound:
-        _play_sound()
-    try:
-        from windows_toasts import ToastTextFields, WindowsToaster
+def fire_notification(task_id: int, stage: str) -> None:
+    """由系统计划任务触发：查库取任务信息 → 声音 + Toast。"""
+    from app.db import make_session
 
+    label = _STAGE_LABEL.get(stage, stage)
+    try:
+        db = make_session()
+        st = db.get(SourceTask, task_id)
+        title = st.title if st else "学习任务"
+        due = ""
+        course = db.get(Course, st.course_id) if st else None
+        if st and st.raw_json:
+            import json
+            try:
+                due = str(json.loads(st.raw_json).get("due_at") or "")[:16].replace("T", " ")
+            except ValueError:
+                pass
+        body = f"{course.name if course else ''} · 截止 {due}（北京时间请自行换算）"
+    except Exception as e:  # noqa: BLE001
+        title, body = "学习任务", f"任务 #{task_id}（{e}）"
+    _play_sound()
+    try:
+        from windows_toasts import WindowsToaster
         toaster = WindowsToaster("StudySync AI")
-        toast = toaster.text_toast(title, body)
+        toast = toaster.text_toast(f"⏰ 还有 {label}截止：{title[:30]}", body[:80])
         toaster.show_toast(toast)
     except Exception as e:  # noqa: BLE001
-        log.info("提醒（Toast 不可用，仅日志/声音）：%s - %s (%s)", title, body, e)
+        log.info("Toast 不可用（仅声音）: %s", e)
 
 
-def check_reminders(db: Session, sound: bool = True,
+# ---------------- 计划任务注册 ----------------
+
+def _job_name(task_id: int, stage: str) -> str:
+    return f"StudySyncRM_{task_id}_{stage}"
+
+
+def _schtasks(*args: str) -> bool:
+    r = subprocess.run(["schtasks", *args], capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def register_jobs(task_id: int, due_utc: datetime) -> int:
+    """为任务注册 4 个到点计划任务（只注册未来时刻）。返回注册数。"""
+    due_local = due_utc.astimezone()  # 转本机时区（schtask 用本地时间）
+    n = 0
+    for stage, delta in REMINDER_STAGES:
+        fire_at = due_local - delta
+        if fire_at <= datetime.now().astimezone() + timedelta(minutes=1):
+            continue  # 已过时刻不注册
+        tr = (f'"{PYTHONW}" "{FIRE_SCRIPT}" {task_id} {stage}')
+        ok = _schtasks("/Create", "/F", "/TN", _job_name(task_id, stage),
+                       "/TR", tr, "/SC", "ONCE",
+                       "/SD", fire_at.strftime("%Y/%m/%d"),
+                       "/ST", fire_at.strftime("%H:%M"))
+        n += ok
+    return n
+
+
+def clear_jobs(task_id: int) -> None:
+    for stage, _ in REMINDER_STAGES:
+        _schtasks("/Delete", "/F", "/TN", _job_name(task_id, stage))
+
+
+# ---------------- 巡检（调度器每 60s 调用）----------------
+
+def check_reminders(db: Session, sound: bool = True,  # noqa: ARG001 兼容旧签名
                     now: datetime | None = None) -> dict:
-    """巡检所有未完成任务的多档提醒点，触发未发送的提醒。返回统计。"""
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
-    stats = {"checked": 0, "fired": 0}
-    for st in db.scalars(select(SourceTask).where(
-            SourceTask.status.in_(["synced", "queued", "recorded"]),
-            SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all():
+    stats = {"checked": 0, "registered": 0, "cleared": 0}
+    rows = db.scalars(select(SourceTask).where(
+        SourceTask.status.in_(["synced", "queued", "recorded"]),
+        SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all()
+    active_ids = set()
+    for st in rows:
+        if st.provider == "manual" and False:
+            continue
+        stats["checked"] += 1
+        active_ids.add(st.id)
         try:
             import json
             data = json.loads(st.raw_json or "{}")
-        except ValueError:
+            due_raw = data.get("due_at")
+            if not due_raw:
+                continue
+            due = datetime.fromisoformat(str(due_raw))
+            due = due.replace(tzinfo=timezone.utc) if due.tzinfo is None else due
+        except (ValueError, TypeError):
             continue
-        # 考试锚点=开考（due_at 即开考），作业锚点=截止
-        anchor_raw = data.get("due_at")
-        if not anchor_raw:
-            continue
-        try:
-            anchor = _naive_utc(datetime.fromisoformat(str(anchor_raw)))
-        except ValueError:
-            continue
-        stats["checked"] += 1
-        course = db.get(Course, st.course_id)
-        cname = course.name if course else ""
-        for tag, delta in REMINDER_OFFSETS.get(st.item_type, []):
-            fire_at = anchor - delta
-            # 已过提醒点但尚未发送（迟发窗口 2 小时，避免补发陈年提醒）
-            if fire_at <= now <= fire_at + timedelta(hours=2):
-                key = _sent_key(st.id, tag)
-                if db.get(UserSetting, key) is not None:
-                    continue
-                db.merge(UserSetting(key=key, value="1"))
-                db.commit()
-                stats["fired"] += 1
-                kind = "开考" if st.item_type == "exam" else "截止"
-                _notify(
-                    f"⏰ 还有{_OFFSET_LABEL.get(tag, tag)}{kind}：{st.title[:30]}",
-                    f"{cname} · {anchor_raw[:16].replace('T', ' ')} {kind}",
-                    sound)
-                log.info("提醒触发：%s %s（%s，%s）", st.title, kind, cname, tag)
-            elif now > fire_at + timedelta(hours=2):
-                # 超过迟发窗口：直接标记已发送，防止未来补发
-                key = _sent_key(st.id, tag)
-                if db.get(UserSetting, key) is None:
-                    db.merge(UserSetting(key=key, value="expired"))
-                    db.commit()
+        if due <= datetime.now(timezone.utc):
+            continue  # 已截止的无需提醒
+        key = f"rj:{st.id}"
+        reg = db.get(UserSetting, key)
+        recorded_due = reg.value if reg else None
+        if recorded_due != str(due_raw):  # 新任务或截止时间变更 → （重）注册
+            if reg is not None:
+                clear_jobs(st.id)
+            n = register_jobs(st.id, due)
+            db.merge(UserSetting(key=key, value=str(due_raw)))
+            db.commit()
+            if n:
+                stats["registered"] += 1
+                log.info("已注册 %d 个系统提醒：%s（截止 %s）", n, st.title, due_raw)
+    # 清理：不再需要提醒的任务（完成/结束/删除/已截止）
+    for reg in db.scalars(select(UserSetting).where(
+            UserSetting.key.like("rj:%"))).all():
+        tid = int(reg.key.split(":")[1])
+        if tid not in active_ids:
+            clear_jobs(tid)
+            db.delete(reg)
+            stats["cleared"] += 1
+    if stats["cleared"]:
+        db.commit()
     return stats
