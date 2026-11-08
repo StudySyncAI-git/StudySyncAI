@@ -104,3 +104,121 @@ def test_unauthed_both_falls_back_to_local(db, fake_graph, monkeypatch):
 def test_invalid_mode_normalizes(db, fake_graph, monkeypatch):
     r = _payload(db, fake_graph, "乱写的", monkeypatch)
     assert r["mode"] == "both"
+
+
+# ---------------- 拖拽改期 / To Do 导入（V1.2 锦上添花） ----------------
+
+import app.api.routes as routes
+
+
+def _mk_manual(db, *, title: str, due: str | None = None) -> SourceTask:
+    """手动任务：provider=manual，raw_json 是合法的 CanonicalTask 序列化。"""
+    c = db.query(Course).filter_by(provider="manual", name="手动添加").first()
+    if c is None:
+        c = Course(provider="manual", provider_course_id="_nc:手动添加",
+                   clazz_id="", name="手动添加")
+        db.add(c)
+        db.commit()
+    raw = {"provider": "manual", "provider_course_id": "_nc:手动添加",
+           "clazz_id": "", "item_type": "homework",
+           "provider_item_id": f"manual:{title}", "title": title,
+           "due_at": due, "importance": "normal", "raw_payload": {"source": "manual"}}
+    st = SourceTask(provider="manual", course_id=c.id, item_type="homework",
+                    provider_item_id=f"manual:{title}", title=title,
+                    raw_json=json.dumps(raw, ensure_ascii=False),
+                    content_hash="h-" + title, status="synced")
+    db.add(st)
+    db.commit()
+    return st
+
+
+def _patch_graph(monkeypatch, fake):
+    """三个新端点都在函数内 import GraphClient → 打在源头模块上。"""
+    monkeypatch.setattr("app.sync.graph_client.GraphClient", lambda s: fake)
+
+
+def test_task_due_manual_updates_local_and_pushes_todo(db, fake_graph, monkeypatch):
+    """拖拽改期（手动任务）：raw_json 的 due_at 改成北京当天 23:59 的 UTC，并重推 To Do。"""
+    st = _mk_manual(db, title="背单词")
+    _map(db, st, "t1")
+    fake_graph.tasks["t1"] = {"id": "t1", "title": "背单词", "status": "notStarted"}
+    monkeypatch.setattr(routes, "make_session", lambda: db)
+    _patch_graph(monkeypatch, fake_graph)
+
+    r = routes.center_task_due({"st_id": st.id, "due_date": "2026-11-10"})
+    assert r["ok"] is True and r["pushed"] is True
+    assert r["due_at"] == "2026-11-10T15:59:00+00:00"  # 北京 23:59 → UTC 15:59
+    assert len(fake_graph.updated) == 1
+    assert "2026-11-10T15:59" in str(fake_graph.updated[0][1])
+    st2 = db.get(SourceTask, st.id)
+    # push 重推会把 raw_json 回写：pydantic 序列化 UTC 用 Z 后缀，语义相同
+    assert json.loads(st2.raw_json)["due_at"].replace("Z", "+00:00") == r["due_at"]
+    m = db.query(TodoTask).filter_by(source_task_id=st.id).one()
+    assert m.last_synced_hash == st2.content_hash  # 重推后哈希对齐，下轮对账不重复推
+
+
+def test_task_due_rejects_chaoxing(db, fake_graph, monkeypatch):
+    """学习通任务不给拖：截止时间以老师设置为准（轮询会还原）。"""
+    st = _mk(db, title="线代作业", due="2026-11-12T10:00:00")
+    monkeypatch.setattr(routes, "make_session", lambda: db)
+    r = routes.center_task_due({"st_id": st.id, "due_date": "2026-11-10"})
+    assert r["ok"] is False and "学习通" in r["error"]
+
+
+def test_task_due_clear_without_mapping(db, fake_graph, monkeypatch):
+    """清空截止 + 无 To Do 映射：只改本地，不推远端。"""
+    st = _mk_manual(db, title="无映射任务", due="2026-11-01T10:00:00")
+    monkeypatch.setattr(routes, "make_session", lambda: db)
+    _patch_graph(monkeypatch, fake_graph)
+    r = routes.center_task_due({"st_id": st.id, "due_date": ""})
+    assert r["ok"] is True and r["pushed"] is False and r["due_at"] is None
+
+
+def test_todo_update_patches_remote_due(db, fake_graph, monkeypatch):
+    """todo 任务拖拽改期：直接 PATCH 远端 dueDateTime；空 = 清空。"""
+    monkeypatch.setattr(routes, "make_session", lambda: db)
+    _patch_graph(monkeypatch, fake_graph)
+    r = routes.center_todo_update(
+        {"list_id": "list-1", "task_id": "t9", "due_date": "2026-11-12"})
+    assert r["ok"] is True
+    assert fake_graph.updated[-1][1]["dueDateTime"]["dateTime"] == "2026-11-12T12:00:00"
+    r2 = routes.center_todo_update({"list_id": "list-1", "task_id": "t9", "due_date": ""})
+    assert r2["ok"] is True
+    assert fake_graph.updated[-1][1]["dueDateTime"] is None
+
+
+def test_todo_import_creates_local_rows_idempotently(db, fake_graph, monkeypatch):
+    """To Do 导入：建本地任务+映射；已完成/已映射跳过；重复执行幂等。"""
+    st = _mk(db, title="已映射的本地任务")
+    _map(db, st, "t1")
+    fake_graph.tasks["t1"] = {"id": "t1", "title": "已映射的本地任务", "status": "notStarted"}
+    fake_graph.tasks["t2"] = {"id": "t2", "title": "手机上建的待办", "status": "notStarted",
+                              "dueDateTime": {"dateTime": "2026-11-20T00:00:00"}}
+    fake_graph.tasks["t3"] = {"id": "t3", "title": "已完成的", "status": "completed"}
+    monkeypatch.setattr(routes, "make_session", lambda: db)
+    _patch_graph(monkeypatch, fake_graph)
+
+    r = routes.center_todo_import({"list_id": "list-1"})
+    assert r["ok"] is True
+    assert r["imported"] == 1 and r["skipped"] == 2
+    assert r["course"] == "任务"
+    st2 = db.query(SourceTask).filter_by(provider="todo").one()
+    assert st2.item_type == "todo" and st2.status == "synced"
+    raw = json.loads(st2.raw_json)
+    assert raw["title"] == "手机上建的待办"
+    assert raw["due_at"].startswith("2026-11-20T15:59")  # 北京 23:59 → UTC
+    m = db.query(TodoTask).filter_by(ms_task_id="t2").one()
+    assert m.source_task_id == st2.id and m.last_synced_hash == st2.content_hash
+
+    r2 = routes.center_todo_import({"list_id": "list-1"})  # 再导一次全跳过
+    assert r2["imported"] == 0 and r2["skipped"] == 3
+
+
+def test_payload_carries_provider(db, fake_graph, monkeypatch):
+    """Item 带 provider：前端据此判断能否拖拽改期。"""
+    _mk(db, title="学习通作业", due="2026-11-12T10:00:00")
+    _mk_manual(db, title="手动任务")
+    r = _payload(db, fake_graph, "local", monkeypatch)
+    prov = {i["title"]: i["provider"] for i in r["items"]}
+    assert prov["学习通作业"] == "chaoxing"
+    assert prov["手动任务"] == "manual"

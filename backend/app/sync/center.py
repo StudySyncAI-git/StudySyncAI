@@ -50,6 +50,7 @@ def _local_item(t: SourceTask, course: Course | None, m: TodoTask | None,
         "key": f"L{t.id}",
         "source": "local",
         "st_id": t.id,
+        "provider": course.provider if course else "",  # manual/todo 可拖拽改期；chaoxing 不可
         "title": t.title,
         "item_type": t.item_type,
         "status": t.status,

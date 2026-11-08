@@ -985,3 +985,176 @@ def center_todo_add(body: dict) -> dict:
     except GraphError as e:
         return {"ok": False, "error": str(e)}
     return {"ok": True, "id": t.get("id")}
+
+
+@router.post("/center/task/due")
+def center_task_due(body: dict) -> dict:
+    """拖拽改期（local 任务）：改写 raw_json 的 due_at，有映射则重推 To Do。
+    body: {st_id, due_date: "YYYY-MM-DD" 或 ""（清空）}。
+    仅手动/导入任务可改——学习通任务的截止以老师设置为准（下次轮询会还原）。"""
+    from datetime import datetime, timezone
+
+    from app.providers.chaoxing.mapper import BJ
+    from app.schemas.canonical import CanonicalCourse, CanonicalTask
+    from app.sync.engine import SyncEngine
+    from app.sync.graph_client import GraphClient, GraphError
+
+    try:
+        st_id = int(body.get("st_id") or 0)
+    except (TypeError, ValueError):
+        st_id = 0
+    due_date = str(body.get("due_date") or "").strip()
+    if not st_id:
+        return {"ok": False, "error": "缺少 st_id"}
+    if due_date:
+        try:
+            datetime.strptime(due_date, "%Y-%m-%d")
+        except ValueError:
+            return {"ok": False, "error": "日期格式应为 YYYY-MM-DD"}
+
+    s = get_settings()
+    db = make_session()
+    st = db.get(SourceTask, st_id)
+    if st is None:
+        return {"ok": False, "error": "任务不存在"}
+    c = db.get(Course, st.course_id)
+    if c is None:
+        return {"ok": False, "error": "课程信息缺失"}
+    if c.provider == "chaoxing":
+        return {"ok": False, "error": "学习通任务的截止时间以老师设置为准，不支持拖拽改期"}
+
+    # raw_json 就是序列化的 CanonicalTask：改 due_at 后哈希变化，重推即 PATCH 远端
+    raw = json.loads(st.raw_json or "{}") or {}
+    raw["due_at"] = (
+        datetime.strptime(due_date, "%Y-%m-%d")
+        .replace(hour=23, minute=59, tzinfo=BJ).astimezone(timezone.utc).isoformat()
+        if due_date else None
+    )
+    st.raw_json = json.dumps(raw, ensure_ascii=False)
+    db.commit()
+
+    pushed = False
+    m = db.execute(select(TodoTask).where(
+        TodoTask.source_task_id == st.id)).scalar_one_or_none()
+    if m is not None:
+        g = GraphClient(s)
+        if g.has_refresh_token():
+            try:
+                course_c = CanonicalCourse(
+                    provider=c.provider, provider_course_id=c.provider_course_id,
+                    clazz_id=c.clazz_id, name=c.name, teacher=c.teacher)
+                task = CanonicalTask.model_validate(raw)
+                SyncEngine(db, g, s.todo_list_name).push(course_c, task)
+                pushed = True
+            except GraphError as e:
+                return {"ok": True, "pushed": False,
+                        "error": f"本地已改，To Do 推送失败：{e}"}
+    return {"ok": True, "pushed": pushed, "due_at": raw["due_at"]}
+
+
+@router.post("/center/todo/update")
+def center_todo_update(body: dict) -> dict:
+    """拖拽改期（todo 任务）：直接 PATCH To Do 的 dueDateTime。
+    body: {list_id, task_id, due_date: "YYYY-MM-DD" 或 ""（清空）}。"""
+    from datetime import datetime
+
+    list_id = str(body.get("list_id") or "")
+    task_id = str(body.get("task_id") or "")
+    due_date = str(body.get("due_date") or "").strip()
+    if not list_id or not task_id:
+        return {"ok": False, "error": "缺少 list_id / task_id"}
+    if due_date:
+        try:
+            datetime.strptime(due_date, "%Y-%m-%d")
+        except ValueError:
+            return {"ok": False, "error": "日期格式应为 YYYY-MM-DD"}
+
+    from app.sync.graph_client import GraphClient, GraphError
+
+    try:
+        g = GraphClient(get_settings())
+        if not g.has_refresh_token():
+            return {"ok": False, "error": "To Do 未授权"}
+        g.update_task(list_id, task_id, {"dueDateTime": None} if not due_date else {
+            "dueDateTime": {"dateTime": f"{due_date}T12:00:00",
+                            "timeZone": "China Standard Time"}})
+    except GraphError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True}
+
+
+@router.post("/center/todo/import")
+def center_todo_import(body: dict) -> dict:
+    """把一个 To Do 列表的任务导入本地库（手机端随手建的待办 → 本地追踪/提醒/重复）。
+    body: {list_id}；已完成与已映射的自动跳过，幂等可重复执行。"""
+    from datetime import datetime, timezone
+
+    from app.providers.chaoxing.mapper import BJ
+    from app.schemas.canonical import CanonicalTask
+    from app.sync.engine import content_hash
+    from app.sync.graph_client import GraphClient, GraphError
+
+    list_id = str(body.get("list_id") or "").strip()
+    if not list_id:
+        return {"ok": False, "error": "缺少 list_id"}
+    try:
+        g = GraphClient(get_settings())
+        if not g.has_refresh_token():
+            return {"ok": False, "error": "To Do 未授权"}
+        lst = next((x for x in g.list_lists() if x["id"] == list_id), None)
+        tasks = g.list_tasks(list_id)
+    except GraphError as e:
+        return {"ok": False, "error": str(e)}
+    if lst is None:
+        return {"ok": False, "error": "列表不存在"}
+
+    db = make_session()
+    course = db.scalar(select(Course).where(
+        Course.provider == "todo",
+        Course.provider_course_id == f"todo:{list_id}").limit(1))
+    if course is None:
+        course = Course(provider="todo", provider_course_id=f"todo:{list_id}",
+                        clazz_id="", name=lst.get("displayName") or "To Do")
+        db.add(course)
+        db.flush()
+
+    imported = skipped = 0
+    for t in tasks:
+        if t.get("status") == "completed":
+            skipped += 1
+            continue
+        ms_id = str(t.get("id") or "")
+        if (not ms_id or db.scalar(select(TodoTask).where(
+                TodoTask.ms_task_id == ms_id).limit(1))):
+            skipped += 1
+            continue
+        # To Do 的 dueDateTime 是纯日期语义 → 折算成北京当天 23:59 的 UTC
+        dd = (t.get("dueDateTime") or {}).get("dateTime") or ""
+        if dd.startswith("0001"):
+            dd = ""
+        due = None
+        if dd:
+            try:
+                due = (datetime.strptime(dd[:10], "%Y-%m-%d")
+                       .replace(hour=23, minute=59, tzinfo=BJ).astimezone(timezone.utc))
+            except ValueError:
+                due = None
+        ct = CanonicalTask(
+            provider="todo", provider_course_id=f"todo:{list_id}", clazz_id="",
+            item_type="todo", provider_item_id=ms_id,
+            title=str(t.get("title") or "（无标题）")[:120], due_at=due,
+            importance="high" if t.get("importance") == "high" else "normal",
+            raw_payload={"source": "todo_import"})
+        st = SourceTask(
+            provider="todo", course_id=course.id, item_type="todo",
+            provider_item_id=ms_id, title=ct.title,
+            raw_json=ct.model_dump_json(), content_hash=content_hash(ct),
+            status="synced")
+        db.add(st)
+        db.flush()
+        # 建好映射 + 哈希对齐：后续引擎对账视为已同步，不会重复创建/推送
+        db.add(TodoTask(source_task_id=st.id, ms_list_id=list_id, ms_task_id=ms_id,
+                        last_synced_hash=st.content_hash))
+        imported += 1
+    db.commit()
+    return {"ok": True, "imported": imported, "skipped": skipped, "course": course.name}

@@ -53,7 +53,8 @@ class FakeGraph:
             self.fail_next = False
             raise RuntimeError("模拟网络故障")
         self.updated.append((task_id, patch))
-        self.tasks[task_id].update(patch)
+        if task_id in self.tasks:  # 远端存在才回写（纯 PATCH 场景可能没先建过）
+            self.tasks[task_id].update(patch)
         return {"id": task_id, "@odata.etag": "e-upd"}
 
     def delete_task(self, list_id: str, task_id: str) -> None:

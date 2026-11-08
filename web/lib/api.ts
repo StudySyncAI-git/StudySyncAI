@@ -26,6 +26,7 @@ export const TYPES: Record<string, { label: string; color: string }> = {
   quiz: { label: "测验", color: "var(--c-quiz)" },
   notice: { label: "通知", color: "var(--c-notice)" },
   important_notice: { label: "重要通知", color: "var(--c-notice)" },
+  todo: { label: "To Do", color: "var(--accent)" },
 };
 
 export const STATUS_LABEL: Record<string, string> = {

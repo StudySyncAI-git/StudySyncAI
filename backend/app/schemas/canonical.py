@@ -6,7 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-ItemType = Literal["homework", "exam", "quiz", "notice", "important_notice"]
+# "todo" = 从 Microsoft To Do 导入的任务（V1.2 任务中心导入功能）；
+# 只由导入链路产生，学习通采集不会出现该类型。
+ItemType = Literal["homework", "exam", "quiz", "notice", "important_notice", "todo"]
 
 
 class CanonicalCourse(BaseModel):
