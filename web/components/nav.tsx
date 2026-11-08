@@ -11,6 +11,7 @@ const LINKS = [
   { href: "/", label: "仪表盘" },
   { href: "/courses", label: "课程" },
   { href: "/tasks", label: "任务" },
+  { href: "/kb", label: "知识库" },
   { href: "/sync", label: "同步" },
   { href: "/parse", label: "AI 解析" },
   { href: "/settings", label: "设置" },

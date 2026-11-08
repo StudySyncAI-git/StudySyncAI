@@ -209,6 +209,68 @@ def ai_test() -> dict:
         return {"ok": False, "error": f"chat 异常: {e} | {detail}"}
 
 
+# ---------------- 知识库（FR-7）----------------
+
+@router.get("/kb/courses")
+def kb_courses() -> list[dict]:
+    """课程 + 知识库入库状态"""
+    from sqlalchemy import func as _f
+
+    from app.knowledge.models import KbDocument
+    db = make_session()
+    out = []
+    for c in db.scalars(select(Course).where(
+            Course.provider == "chaoxing",
+            Course.provider_course_id.notlike(r"\_%"))).all():
+        docs = db.scalar(select(_f.count()).select_from(KbDocument).where(
+            KbDocument.course_id == c.id)) or 0
+        chunks = db.scalar(select(_f.sum(KbDocument.chunk_count)).where(
+            KbDocument.course_id == c.id)) or 0
+        out.append({"id": c.id, "name": c.name, "teacher": c.teacher,
+                    "documents": docs, "chunks": chunks})
+    return out
+
+
+@router.get("/kb/materials/{course_id}")
+def kb_materials(course_id: int) -> dict:
+    """课程资料清单（实时从学习通拉取）"""
+    from app.knowledge.provider import list_materials
+    from app.providers.chaoxing.client import ChaoxingHTTP
+    db = make_session()
+    course = db.get(Course, course_id)
+    if course is None:
+        return {"error": "课程不存在"}
+    items = list_materials(ChaoxingHTTP(min_interval=1.0), course)
+    return {"course": course.name, "items": [
+        {"name": m["name"], "type": m["type"], "data_id": m["data_id"]}
+        for m in items]}
+
+
+@router.post("/kb/ingest/{course_id}")
+def kb_ingest(course_id: int) -> dict:
+    """后台线程：下载 + 解析 + 入库（顶层文件，支持 pdf/docx/pptx/txt/md）"""
+    from app.knowledge.provider import ingest_course_async, ingest_status
+    ok = ingest_course_async(course_id)
+    return {"started": ok, "status": ingest_status()}
+
+
+@router.get("/kb/status")
+def kb_status() -> dict:
+    from app.knowledge.provider import ingest_status
+    return ingest_status()
+
+
+@router.post("/kb/ask")
+def kb_ask(body: dict) -> dict:
+    """知识库问答（BM25 检索 + 用户配置的 LLM 生成带引用回答）"""
+    from app.knowledge.chat import ask
+    q = str(body.get("question") or "").strip()
+    if not q:
+        return {"error": "问题不能为空"}
+    cid = body.get("course_id") or None
+    return ask(make_session(), q, course_id=cid)
+
+
 @router.post("/poll")
 def trigger_poll() -> dict:
     t0 = time.time()

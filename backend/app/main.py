@@ -14,6 +14,8 @@ from app.db import make_engine
 from app.models import Base
 from app.scheduler import start_scheduler
 
+import app.knowledge.models  # noqa: F401  确保知识库表随 create_all 建表
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
