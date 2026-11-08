@@ -3,6 +3,18 @@
 import { useState } from "react";
 import { STATUS_LABEL, TYPES } from "@/lib/api";
 
+/* 完成音效：点击勾选框瞬间播放（浏览器本地资源，零延迟） */
+let _completeAudio: HTMLAudioElement | null = null;
+export function playCompleteSound() {
+  try {
+    _completeAudio ??= new Audio("/complete.wav");
+    _completeAudio.currentTime = 0;
+    void _completeAudio.play();
+  } catch {
+    /* 自动播放策略拦截时静默 */
+  }
+}
+
 /* To Do 风格圆形完成勾选框：空圈 → 悬停显淡√ → 点击填充打勾 */
 export function CheckCircle({
   done,
@@ -19,7 +31,10 @@ export function CheckCircle({
     <button
       onClick={(e) => {
         e.stopPropagation();
-        if (!done && !disabled) onCheck?.();
+        if (!done && !disabled) {
+          playCompleteSound();
+          onCheck?.();
+        }
       }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
