@@ -10,6 +10,11 @@
   python -m app.cli autostart            # 注册开机自启（--remove 注销）
   python -m app.cli parse-queue          # AI 人工确认队列
   python -m app.cli status               # 数据库与授权状态
+
+安装版（PyInstaller frozen）专属：
+  StudySync.exe                         # 双击 = 启动服务并打开界面（已启动则只开界面）
+  StudySync.exe --reminder <id> <stage> # 系统计划任务到点回调（提示音+Toast）
+  StudySync.exe --migrate-from <dir>    # 把开发版 data 目录迁到 %APPDATA%\StudySync
 """
 from __future__ import annotations
 
@@ -17,7 +22,7 @@ import sys
 
 from sqlalchemy import func, select
 
-from app.core.config import get_settings
+from app.core.config import FROZEN, get_settings
 from app.core.logging import setup_logging
 from app.db import make_session
 from app.models import Base, Course, SourceTask, SyncRecord, TodoTask
@@ -27,7 +32,33 @@ from app.sync.graph_client import AuthError, GraphClient
 
 
 def _out(msg: str) -> None:
-    print(msg, flush=True)
+    # 安装版无控制台（windowed）：stdout 可能是 None，print 静默即可
+    try:
+        print(msg, flush=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _ensure_streams() -> None:
+    """windowed 启动（双击 exe）时 sys.stdout/stderr 为 None：
+    uvicorn 默认日志 handler 挂在 stderr 上会炸 → 统一并入 data/app.log。"""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    from app.core.config import FROZEN, BACKEND_DIR
+    if FROZEN:
+        BACKEND_DIR.joinpath("data").mkdir(parents=True, exist_ok=True)
+        f = open(BACKEND_DIR / "data" / "app.log", "a",
+                 buffering=1, encoding="utf-8", errors="replace")
+        if sys.stdout is None:
+            sys.stdout = f  # type: ignore[assignment]
+        if sys.stderr is None:
+            sys.stderr = f  # type: ignore[assignment]
+    else:  # 理论不会走到：开发期总 has 控制台
+        import os
+        if sys.stdout is None:
+            sys.stdout = open(os.devnull, "w")  # type: ignore[assignment]
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w")  # type: ignore[assignment]
 
 
 def cmd_init() -> int:
@@ -201,6 +232,119 @@ def cmd_parse_reject(st_id: int) -> int:
     return 0
 
 
+def _port_alive(host: str, port: int) -> bool:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        return s.connect_ex((host, port)) == 0
+
+
+def cmd_reminder(task_id: int, stage: str) -> int:
+    """系统计划任务到点回调：提示音 + Toast（安装版由 StudySync.exe 触发）。"""
+    from app.sync.reminders import fire_notification
+
+    fire_notification(task_id, stage)
+    return 0
+
+
+def cmd_migrate_from(src: str, force: bool = False) -> int:
+    """把开发版 data 目录（含 studysync.db、提示音、知识库）迁到安装版数据目录。"""
+    import shutil
+    from pathlib import Path
+
+    s = get_settings()
+    src_dir = Path(src).expanduser().resolve()
+    if not src_dir.is_dir():
+        _out(f"[FAIL] 源目录不存在：{src_dir}")
+        return 1
+    db_dst = s.data_dir / "studysync.db"
+    if db_dst.exists() and not force:
+        _out(f"[FAIL] 目标已有数据库：{db_dst}（加 --force 覆盖）")
+        return 1
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for p in src_dir.rglob("*"):
+        if p.is_file() and p.suffix not in (".lock", ".log", ".log.1", ".log.2"):
+            rel = p.relative_to(src_dir)
+            dst = s.data_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dst)
+            n += 1
+    _out(f"[OK] 已迁移 {n} 个文件 → {s.data_dir}")
+    _out("[TIP] 学习通 Cookie / Microsoft 令牌在凭据管理器（机器级），无需迁移")
+    return 0
+
+
+def cmd_gui() -> int:
+    """安装版双击入口：独立桌面窗口（pywebview/WebView2），关窗即退出。"""
+    import threading
+    import time
+
+    s = get_settings()
+    url = f"http://127.0.0.1:{s.port}"
+
+    def _wait_ready(timeout: float = 60.0) -> bool:
+        for _ in range(int(timeout / 0.5)):
+            time.sleep(0.5)
+            if _port_alive(s.host, s.port):
+                return True
+        return False
+
+    if _port_alive(s.host, s.port):
+        _open_desktop_window(url)  # 已有实例：只开窗口（窗口关不影响后台服务）
+        return 0
+
+    try:
+        import webview  # noqa: F401  探测
+        has_webview = True
+    except ImportError:
+        has_webview = False
+
+    if has_webview:
+        import uvicorn
+
+        config = uvicorn.Config("app.main:app", host=s.host, port=s.port,
+                                log_level=s.log_level.lower())
+        server = uvicorn.Server(config)
+        threading.Thread(target=server.run, daemon=True).start()
+        if not _wait_ready():
+            _out(f"[WARN] 服务未就绪，可手动访问 {url}")
+        _open_desktop_window(url)           # 阻塞到窗口关闭（GUI 须主线程）
+        server.should_exit = True           # 关窗 = 程序退出（提醒仍由系统计划任务保证）
+        time.sleep(1)
+        return 0
+
+    # 无 pywebview（理论上安装版不会走到）：外窗 + 主线程跑服务
+    def _open_later() -> None:
+        if _wait_ready():
+            _open_desktop_window(url)
+
+    threading.Thread(target=_open_later, daemon=True).start()
+    return cmd_serve()
+
+
+def _open_desktop_window(url: str) -> None:
+    """优先 pywebview 原生窗口（安装版）；否则 Edge --app 独立窗口；最后系统浏览器。"""
+    try:
+        import webview
+        webview.create_window("StudySync AI", url, width=1280, height=860,
+                              min_size=(980, 640))
+        webview.start()  # 阻塞直至窗口关闭
+        return
+    except ImportError:
+        pass
+    import os
+    import subprocess
+    import webbrowser
+
+    for p in (os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+              os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe")):
+        if os.path.exists(p):
+            subprocess.Popen([p, f"--app={url}", "--window-size=1280,860"])
+            return
+    webbrowser.open(url)
+
+
 def cmd_serve() -> int:
     """前台运行完整服务：API + 调度器（.env 里 POLL_ENABLED=1 后自动轮询）。"""
     import uvicorn
@@ -218,24 +362,32 @@ def cmd_autostart(install: bool) -> int:
     import winreg
     from pathlib import Path
 
-    backend_dir = Path(__file__).resolve().parents[1]
-    bat = backend_dir / "scripts" / "StudySyncAutostart.bat"
+    from app.core.config import exe_path
+
     run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
     name = "StudySyncAI"
     if install:
-        bat.parent.mkdir(exist_ok=True)
-        bat.write_text(
-            "@echo off\r\n"
-            f'cd /d "{backend_dir}"\r\n'
-            f'start "StudySync" /min ".venv\\Scripts\\python.exe" -m app.cli serve\r\n'
-            "timeout /t 6 /nobreak >nul\r\n"
-            'start "" "http://127.0.0.1:8710"\r\n',
-            encoding="gbk")  # cmd 代码页 936：中文路径需 ANSI 编码
+        if FROZEN:
+            target = f'"{exe_path()}"'  # 安装版：直接指 exe（无参 = 启动+开界面）
+        else:
+            backend_dir = Path(__file__).resolve().parents[1]
+            bat = backend_dir / "scripts" / "StudySyncAutostart.bat"
+            bat.parent.mkdir(exist_ok=True)
+            bat.write_text(
+                "@echo off\r\n"
+                f'cd /d "{backend_dir}"\r\n'
+                f'start "StudySync" /min ".venv\\Scripts\\python.exe" -m app.cli serve\r\n'
+                "timeout /t 6 /nobreak >nul\r\n"
+                'start "" "http://127.0.0.1:8710"\r\n',
+                encoding="gbk")  # cmd 代码页 936：中文路径需 ANSI 编码
+            target = f'"{bat}"'
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0,
                             winreg.KEY_SET_VALUE) as k:
-            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, f'"{bat}"')
-        _out(f"[OK] 开机自启已注册（当前用户登录时生效）")
-        _out(f"     启动脚本：{bat}")
+            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, target)
+        _out("[OK] 开机自启已注册（当前用户登录时生效）")
+        if not FROZEN:
+            _out("     启动脚本：" + str(Path(__file__).resolve().parents[1]
+                                       / "scripts" / "StudySyncAutostart.bat"))
         return 0
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0,
@@ -247,14 +399,40 @@ def cmd_autostart(install: bool) -> int:
     return 0
 
 
+def cmd_cleanup_tasks() -> int:
+    """卸载钩子：注销所有 StudySyncRM_* 系统计划任务 + Run 自启键。"""
+    import subprocess
+
+    cmd_autostart(False)
+    try:
+        r = subprocess.run(
+            ["schtasks", "/Query", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True)
+        names = [ln.split('","')[0].strip('"\\')
+                 for ln in r.stdout.splitlines() if "StudySyncRM_" in ln]
+        for n in names:
+            subprocess.run(["schtasks", "/Delete", "/F", "/TN", n],
+                           capture_output=True)
+        _out(f"[OK] 已清理 {len(names)} 个提醒计划任务")
+    except Exception as e:  # noqa: BLE001
+        _out(f"[WARN] 清理计划任务失败：{e}")
+    return 0
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
+    _ensure_streams()
     setup_logging("WARNING")
     args = sys.argv[1:]
-    if not args or args[0] in ("-h", "--help"):
+    if not args:
+        if FROZEN:
+            return cmd_gui()  # 安装版双击：启动服务并打开界面
+        _out(__doc__)
+        return 0
+    if args[0] in ("-h", "--help"):
         _out(__doc__)
         return 0
     cmd = args[0]
@@ -286,10 +464,26 @@ def main() -> int:
             return 2
     if cmd == "serve":
         return cmd_serve()
+    if cmd == "gui":
+        return cmd_gui()
     if cmd == "autostart":
         return cmd_autostart("--remove" not in args)
     if cmd == "uninstall-autostart":
         return cmd_autostart(False)
+    if cmd == "--reminder":  # 安装版：系统计划任务到点回调
+        try:
+            return cmd_reminder(int(args[1]), args[2])
+        except (IndexError, ValueError):
+            _out("用法: StudySync.exe --reminder <task_id> <stage>")
+            return 2
+    if cmd == "--migrate-from":  # 安装版：迁入开发版数据
+        try:
+            return cmd_migrate_from(args[1], force="--force" in args)
+        except IndexError:
+            _out("用法: StudySync.exe --migrate-from <开发版 backend/data 目录>")
+            return 2
+    if cmd == "--cleanup-tasks":  # 卸载钩子（NSIS 调用）
+        return cmd_cleanup_tasks()
     _out(f"未知命令: {cmd}\n{__doc__}")
     return 2
 

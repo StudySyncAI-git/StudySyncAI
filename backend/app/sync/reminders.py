@@ -21,13 +21,23 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import FROZEN, BACKEND_DIR, exe_path
 from app.models import Course, SourceTask, UserSetting
 
 log = logging.getLogger("sync.reminders")
 
-BACKEND_DIR = Path(__file__).resolve().parents[2]
-PYTHONW = BACKEND_DIR / ".venv" / "Scripts" / "pythonw.exe"
-FIRE_SCRIPT = BACKEND_DIR / "scripts" / "reminder_fire.py"
+
+def _fire_command(task_id: int, stage: str) -> str:
+    """计划任务到点要执行的命令行。
+
+    开发期：venv pythonw + scripts/reminder_fire.py（无窗口）。
+    安装版：直接调 StudySync.exe --reminder <id> <stage>。
+    """
+    if FROZEN:
+        return f'"{exe_path()}" --reminder {task_id} {stage}'
+    pythonw = BACKEND_DIR / ".venv" / "Scripts" / "pythonw.exe"
+    fire = BACKEND_DIR / "scripts" / "reminder_fire.py"
+    return f'"{pythonw}" "{fire}" {task_id} {stage}'
 
 # 提醒档位（用户定义）：截止前 3h / 2h / 1h / 15min
 REMINDER_STAGES: list[tuple[str, timedelta]] = [
@@ -163,7 +173,7 @@ def register_jobs(task_id: int, due_utc: datetime,
         fire_at = due_local - delta
         if fire_at <= datetime.now().astimezone() + timedelta(minutes=1):
             continue  # 已过时刻不注册
-        tr = (f'"{PYTHONW}" "{FIRE_SCRIPT}" {task_id} {stage}')
+        tr = _fire_command(task_id, stage)
         ok = _schtasks("/Create", "/F", "/TN", _job_name(task_id, stage),
                        "/TR", tr, "/SC", "ONCE",
                        "/SD", fire_at.strftime("%Y/%m/%d"),

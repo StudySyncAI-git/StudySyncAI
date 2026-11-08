@@ -1,12 +1,43 @@
 """配置体系：.env（非敏感）+ keyring（敏感）双层。"""
 from __future__ import annotations
 
+import os
+import shutil
+import sys
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-BACKEND_DIR = Path(__file__).resolve().parents[2]
+# PyInstaller 冻结版：代码装在 Program Files（不可写），数据/配置移到 %APPDATA%\StudySync
+FROZEN = bool(getattr(sys, "frozen", False))
+if FROZEN:
+    BACKEND_DIR = Path(os.environ.get("APPDATA", Path.home())) / "StudySync"
+else:
+    BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+def bundle_dir() -> Path:
+    """打包资源根（web/out、assets/；PyInstaller 下是 _internal）。开发期即仓库根。"""
+    if FROZEN:
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    return Path(__file__).resolve().parents[3]
+
+
+def exe_path() -> Path:
+    """本程序可执行文件：开发期 = venv python，安装版 = StudySync.exe。"""
+    return Path(sys.executable if FROZEN else sys.argv[0])
+
+
+def ensure_default_assets() -> None:
+    """安装版首跑：把内置默认资产（提示音等）复制到用户数据目录（用户可自行替换）。"""
+    if not FROZEN:
+        return
+    dst = BACKEND_DIR / "data"
+    for name in ("reminder.mp3",):
+        s, d = bundle_dir() / "assets" / name, dst / name
+        if s.exists() and not d.exists():
+            shutil.copy2(s, d)
 
 
 class Settings(BaseSettings):
@@ -65,4 +96,5 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     s = Settings()
     s.data_dir.mkdir(parents=True, exist_ok=True)
+    ensure_default_assets()
     return s

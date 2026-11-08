@@ -56,7 +56,8 @@ app.add_middleware(
 # 单进程部署：托管前端静态构建（web/out，BUILD_MODE=static npm run build 产物）。
 # API 路由已先注册，静态仅在未命中 API 时兜底 → http://127.0.0.1:8710 即完整界面。
 from pathlib import Path as _P
-_STATIC = _P(__file__).resolve().parents[2] / "web" / "out"
+from app.core.config import bundle_dir
+_STATIC = bundle_dir() / "web" / "out"
 if _STATIC.exists():
     from fastapi.staticfiles import StaticFiles
     app.mount("/", StaticFiles(directory=str(_STATIC), html=True), name="web")

@@ -46,9 +46,20 @@ class RedactingFilter(logging.Filter):
 def setup_logging(level: str = "INFO") -> None:
     global _known_secrets
     _known_secrets = _collect_known()
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(logging.Formatter(
-        "%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%H:%M:%S"))
+    from app.core.config import FROZEN, BACKEND_DIR
+    if FROZEN or sys.stdout is None:
+        # 安装版无控制台：日志滚动写入 data/app.log（同样过脱敏）
+        from logging.handlers import RotatingFileHandler
+        BACKEND_DIR.joinpath("data").mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            BACKEND_DIR / "data" / "app.log", maxBytes=1_000_000,
+            backupCount=2, encoding="utf-8")
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%m-%d %H:%M:%S"))
+    else:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%H:%M:%S"))
     handler.addFilter(RedactingFilter())
     root = logging.getLogger()
     root.handlers[:] = [handler]
