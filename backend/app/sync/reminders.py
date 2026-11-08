@@ -39,14 +39,36 @@ def _sent_key(st_id: int, tag: str) -> str:
     return f"rm:{st_id}:{tag}"
 
 
-def _notify(title: str, body: str, sound: bool) -> None:
-    """Windows Toast + 系统提示音；任何失败仅记日志。"""
-    if sound:
+SOUND_FILE = "data/reminder.mp3"  # 相对 backend 运行目录；自定义提示音
+
+
+def _play_sound() -> None:
+    """自定义提示音（mp3，MCI 播放）；文件缺失或失败回落系统蜂鸣。"""
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))), "data", "reminder.mp3")
+    if os.path.exists(path):
         try:
-            import winsound
-            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            import ctypes
+            w = ctypes.windll.winmm
+            w.mciSendStringW("close ssRem", None, 0, None)
+            if w.mciSendStringW(f'open "{path}" type mpegvideo alias ssRem',
+                                None, 0, None) == 0:
+                w.mciSendStringW("play ssRem", None, 0, None)
+                return
         except Exception:  # noqa: BLE001
             pass
+    try:
+        import winsound
+        winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _notify(title: str, body: str, sound: bool) -> None:
+    """Windows Toast + 自定义提示音；任何失败仅记日志。"""
+    if sound:
+        _play_sound()
     try:
         from windows_toasts import ToastTextFields, WindowsToaster
 
