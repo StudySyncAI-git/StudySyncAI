@@ -22,7 +22,8 @@ interface CourseItem {
    任务模式 = 把单个任务拆成 3~7 步，附在 To Do 待办内；
    课程模式 = 整门课的复习计划，基于知识库资料，落成一条独立 To Do 待办。 */
 export default function Plans() {
-  const [mode, setMode] = useState<"task" | "course">("task");
+  /* 默认按课程（用户主用场景），按任务作为备选 */
+  const [mode, setMode] = useState<"task" | "course">("course");
   const [items, setItems] = useState<PlanTask[]>([]);
   const [courses, setCourses] = useState<CourseItem[]>([]);
   const [sel, setSel] = useState<number | null>(null);
@@ -115,15 +116,15 @@ export default function Plans() {
         <h1 className="text-xl font-semibold">AI 计划</h1>
         {/* 模式切换：按任务拆解 / 按课程复习 */}
         <div className="flex gap-1 rounded-xl bg-white/6 p-1">
-          <button onClick={() => setMode("task")}
-            className={`rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              mode === "task" ? "bg-[var(--accent)]/22 text-[var(--ink)]" : "text-[var(--ink-dim)] hover:bg-white/8"}`}>
-            按任务
-          </button>
           <button onClick={() => setMode("course")}
             className={`rounded-lg px-3 py-1.5 text-xs transition-colors ${
               mode === "course" ? "bg-[var(--accent)]/22 text-[var(--ink)]" : "text-[var(--ink-dim)] hover:bg-white/8"}`}>
             按课程
+          </button>
+          <button onClick={() => setMode("task")}
+            className={`rounded-lg px-3 py-1.5 text-xs transition-colors ${
+              mode === "task" ? "bg-[var(--accent)]/22 text-[var(--ink)]" : "text-[var(--ink-dim)] hover:bg-white/8"}`}>
+            按任务
           </button>
         </div>
         <span className="text-xs text-[var(--ink-dim)]">
@@ -159,7 +160,9 @@ export default function Plans() {
         {mode === "task" ? (
           <>
             <Section title={loading ? "加载中…" : `可规划任务 · ${items.length}`}>
-              <div className="glass-panel max-h-[70vh] overflow-y-auto rounded-2xl px-2 py-1">
+              {/* 外层 glass-panel 不滚动（::after 高光才不会被滚走），滚动交给内层普通 div */}
+              <div className="glass-panel rounded-2xl">
+                <div className="max-h-[70vh] overflow-y-auto px-2 py-1">
                 {loading ? (
                   Array.from({ length: 3 }).map((_, i) => (
                     <div key={i} className="flex items-center gap-3 rounded-xl px-4 py-3" aria-hidden="true">
@@ -170,7 +173,7 @@ export default function Plans() {
                 ) : items.length ? items.map((t) => (
                   <button key={t.id} onClick={() => { setSel(t.id); setMsg(null); }}
                     className={`flex w-full items-center gap-2.5 rounded-xl px-4 py-3 text-left transition-colors ${
-                      sel === t.id ? "bg-[var(--accent)]/14" : "hover:bg-white/5"}`}>
+                      sel === t.id ? "bg-[var(--accent)]/14" : "hover:bg-[var(--accent)]/8"}`}>
                     <TypeBadge type={t.item_type} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm">{t.title}</span>
@@ -189,6 +192,7 @@ export default function Plans() {
                     暂无可规划的任务（需要有截止时间的作业/考试/测验）
                   </div>
                 )}
+                </div>
               </div>
             </Section>
 
@@ -224,7 +228,9 @@ export default function Plans() {
         ) : (
           <>
             <Section title={loading ? "加载中…" : `课程 · ${courses.length}`}>
-              <div className="glass-panel max-h-[70vh] overflow-y-auto rounded-2xl px-2 py-1">
+              {/* 外层 glass-panel 不滚动（::after 高光才不会被滚走），滚动交给内层普通 div */}
+              <div className="glass-panel rounded-2xl">
+                <div className="max-h-[70vh] overflow-y-auto px-2 py-1">
                 {loading ? (
                   Array.from({ length: 3 }).map((_, i) => (
                     <div key={i} className="flex items-center gap-3 rounded-xl px-4 py-3" aria-hidden="true">
@@ -236,7 +242,7 @@ export default function Plans() {
                   <button key={c.id} onClick={() => { setCourseSel(c.id); setMsg(null);
                       setEndDate(c.plan?.end ? c.plan.end.slice(0, 10) : ""); }}
                     className={`flex w-full items-center gap-2.5 rounded-xl px-4 py-3 text-left transition-colors ${
-                      courseSel === c.id ? "bg-[var(--accent)]/14" : "hover:bg-white/5"}`}>
+                      courseSel === c.id ? "bg-[var(--accent)]/14" : "hover:bg-[var(--accent)]/8"}`}>
                     <span className="shrink-0 text-sm">📚</span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm">{c.name}</span>
@@ -253,6 +259,7 @@ export default function Plans() {
                 )) : (
                   <div className="px-4 py-10 text-center text-sm text-[var(--ink-dim)]">暂无课程</div>
                 )}
+                </div>
               </div>
             </Section>
 

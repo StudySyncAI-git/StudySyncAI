@@ -189,6 +189,24 @@ html[data-theme="light"] .glass-lite::after {
   background: linear-gradient(90deg, transparent, var(--glass-highlight), transparent);
 }
 
+/* 玻璃面板内部滚动（长列表）：.glass-panel 的 overflow:hidden 是无 layer 规则，
+   会压过 Tailwind utilities 层的 overflow-y-auto → 滚轮失效。此规则同为无 layer
+   且声明在后，显式恢复滚动。
+   ⚠️ 但更推荐的结构是：外层 glass-panel 不滚动、内层普通 div 承担 overflow-y-auto——
+   因为面板自己滚动时，绝对定位的 ::after 高光会跟着内容滚走（滚过 70vh 后高光消失）。 */
+.glass-panel.scroll-y {
+  overflow-y: auto;
+}
+
+/* 性能：glass-lite 出现在 glass-panel 内（AI 计划步骤条）——嵌套
+   backdrop-filter 是渲染杀手：鼠标高光每帧更新都迫使浏览器重算
+   「外层 blur(22px)+saturate × 内层 blur(14px)」两层滤镜，必掉帧。
+   面板已提供磨砂背景，内层只保留半透明底+边框+高光。 */
+.glass-panel .glass-lite {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 /* 光泽斜切并入背景层；内容压在高光之上保持可读 */
 .glass-panel {
   background: var(--glass-sheen), var(--glass-grad);

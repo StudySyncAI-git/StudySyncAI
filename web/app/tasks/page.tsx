@@ -68,6 +68,12 @@ export default function Tasks() {
   }, [load]);
   useEffect(() => { setPage(1); }, [status, type, q]);
 
+  /* 从同步页等处跳转带 ?q=标题 时，落地即过滤（否则白跳） */
+  useEffect(() => {
+    const q0 = new URLSearchParams(window.location.search).get("q");
+    if (q0) setQ(q0);
+  }, []);
+
   const act = async (id: number, op: "ignore" | "resync" | "complete") => {
     await post(`/tasks/${id}/${op}`).catch(() => {});
     load();

@@ -287,6 +287,10 @@ class SyncEngine:
         st.title = task.title
         st.content_hash = content_hash(task)
         st.status = "queued"
+        # 人工确认 = 该任务此刻重新活跃：bump 时间戳，否则老任务的 last_seen_at
+        # 还停在几天前发现时，主页「最近同步」按时间排序永远轮不到它
+        st.last_seen_at = utcnow()
+        st.last_changed_at = utcnow()
         self.db.commit()
         try:
             return self._create(st, course_row.name, task)
