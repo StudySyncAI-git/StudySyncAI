@@ -11,30 +11,56 @@ interface Task {
   remote_status: string | null;
 }
 
+/* 默认落在「待办」= 已同步在册的任务，不再把全部 106 条（含已阅通知、
+   已结束、去重合并）一次性倒出来。「全部」仍可查看完整历史。 */
 const STATUS_TABS = [
-  ["", "全部"], ["synced", "已同步"], ["manual_required", "待确认"],
+  ["synced", "待办"], ["", "全部"], ["manual_required", "待确认"],
   ["ignored", "已忽略"], ["submitted", "已提交"], ["withdrawn", "已撤回"],
 ] as const;
+
+/* 当前页按截止时间升序，最紧急的排在最前；无截止时间的沉底。 */
+const byDueAt = (a: Task, b: Task) => {
+  if (!a.due_at && !b.due_at) return 0;
+  if (!a.due_at) return 1;
+  if (!b.due_at) return -1;
+  return new Date(a.due_at).getTime() - new Date(b.due_at).getTime();
+};
 
 export default function Tasks() {
   const [list, setList] = useState<Task[]>([]);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
   const [total, setTotal] = useState(0);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState("synced");
   const [type, setType] = useState("");
   const [q, setQ] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(() => {
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     const p = new URLSearchParams({ page: String(page), page_size: "20" });
     if (status) p.set("status", status);
     if (type) p.set("item_type", type);
     if (q) p.set("q", q);
-    api<{ total: number; page: number; pages: number; items: Task[] }>(`/tasks?${p}`)
-      .then((d) => { setList(d.items); setPages(d.pages); setTotal(d.total); })
-      .catch(() => {});
+    try {
+      const d = await api<{ total: number; page: number; pages: number; items: Task[] }>(`/tasks?${p}`);
+      setList([...d.items].sort(byDueAt));
+      setPages(d.pages);
+      setTotal(d.total);
+    } catch (e) {
+      // 失败时保留上一次成功的数据，但绝不把「请求失败」伪装成「没有任务」
+      setError(e instanceof Error ? e.message : "请求失败");
+    } finally {
+      setLoading(false);
+    }
   }, [status, type, q, page]);
-  useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [load]);
+
+  useEffect(() => {
+    const t = setTimeout(load, 150);
+    return () => clearTimeout(t);
+  }, [load]);
   useEffect(() => { setPage(1); }, [status, type, q]);
 
   const act = async (id: number, op: "ignore" | "resync" | "complete") => {
@@ -54,7 +80,7 @@ export default function Tasks() {
             {l}
           </button>
         ))}
-        <span className="mx-2 h-4 w-px bg-white/10" />
+        <span className="mx-2 hidden h-4 w-px bg-white/10 sm:block" />
         <button onClick={() => setType("")}
           className={`rounded-lg px-2.5 py-1.5 text-xs ${type === "" ? "bg-white/12" : "text-[var(--ink-dim)] hover:bg-white/6"}`}>
           全类型
@@ -69,47 +95,78 @@ export default function Tasks() {
           </button>
         ))}
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索标题…"
-          className="ml-auto w-48 rounded-lg bg-white/6 px-3 py-1.5 text-xs outline-none placeholder:text-[var(--ink-dim)] focus:bg-white/10" />
+          className="ml-auto w-full rounded-lg bg-white/6 px-3 py-1.5 text-xs outline-none placeholder:text-[var(--ink-dim)] focus:bg-white/10 sm:w-48" />
       </div>
 
-      <Section title={`共 ${total} 条`}>
+      {error && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl bg-[var(--c-exam)]/12 px-4 py-2.5 text-xs text-[var(--c-exam)]">
+          <span>加载失败：{error.slice(0, 80)} —— 请确认本地服务已启动</span>
+          <button onClick={load}
+            className="rounded-lg bg-[var(--c-exam)]/15 px-2.5 py-1 text-xs transition-colors hover:bg-[var(--c-exam)]/25">
+            重试
+          </button>
+        </div>
+      )}
+
+      <Section
+        title={loading ? "加载中…" : `共 ${total} 条`}
+        right={loading ? null : <span className="text-xs text-[var(--ink-dim)]">按截止时间排序</span>}
+      >
         <div className="glass-panel rounded-2xl px-2 py-1">
-          {list.length ? list.map((t) => {
+          {loading ? (
+            Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="flex items-center gap-3 rounded-xl px-4 py-3" aria-hidden="true">
+                <div className="h-5 w-5 shrink-0 animate-pulse rounded-full bg-white/10" />
+                <div className="h-3 w-10 shrink-0 animate-pulse rounded bg-white/10" />
+                <div className="h-3 flex-1 animate-pulse rounded bg-white/10" />
+                <div className="hidden h-3 w-24 animate-pulse rounded bg-white/10 sm:block" />
+              </div>
+            ))
+          ) : list.length ? list.map((t) => {
             const done = ["submitted", "ended"].includes(t.status);
             return (
-            <div key={t.id} className="group flex items-center gap-3 rounded-xl px-4 py-3 transition-colors hover:bg-white/5">
-              <CheckCircle done={done} onCheck={() => act(t.id, "complete")} />
-              <TypeBadge type={t.item_type} />
-              <div className="min-w-0 flex-1">
-                <div className={`truncate text-sm transition-all ${done ? "line-through opacity-50" : ""}`}>
-                  {t.url ? (
-                    <a href={t.url} target="_blank" rel="noreferrer"
-                      className="hover:text-[var(--accent)] hover:underline">{t.title}</a>
-                  ) : t.title}
+              <div key={t.id} className="group flex items-center gap-3 rounded-xl px-4 py-3 transition-colors hover:bg-white/5">
+                <CheckCircle done={done} onCheck={() => act(t.id, "complete")} />
+                <TypeBadge type={t.item_type} />
+                <div className="min-w-0 flex-1">
+                  <div className={`truncate text-sm ${done ? "line-through opacity-50" : ""}`} title={t.title}>
+                    {t.url ? (
+                      <a href={t.url} target="_blank" rel="noreferrer"
+                        className="hover:text-[var(--accent)] hover:underline">{t.title}</a>
+                    ) : t.title}
+                  </div>
+                  <div className="mt-0.5 truncate text-xs text-[var(--ink-dim)]" title={t.course || undefined}>
+                    {t.course || "—"}
+                  </div>
                 </div>
-                <div className="mt-0.5 text-xs text-[var(--ink-dim)]">{t.course || "—"}</div>
+                <span className="tabular hidden w-48 text-right text-xs text-[var(--ink-dim)] md:block">
+                  {t.item_type === "notice" ? "—" : fmtDue(t.due_at)}
+                </span>
+                <StatusPill status={t.status} />
+                {/* 操作常驻：触屏没有 hover，之前的 opacity-0 会让「同步/忽略」完全不可达 */}
+                <div className="flex shrink-0 items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100">
+                  {(t.status === "manual_required" || t.status === "ignored"
+                    || t.status === "retry_exhausted") && (
+                    <Btn onClick={() => act(t.id, "resync")}>同步</Btn>
+                  )}
+                  {!["ignored", "withdrawn", "ended", "submitted"].includes(t.status) && (
+                    <Btn onClick={() => act(t.id, "ignore")}>忽略</Btn>
+                  )}
+                </div>
               </div>
-              <span className="tabular hidden w-48 text-right text-xs text-[var(--ink-dim)] md:block">
-                {t.item_type === "notice" ? "—" : fmtDue(t.due_at)}
-              </span>
-              <StatusPill status={t.status} />
-              <div className="w-24 shrink-0 text-right opacity-0 transition-opacity group-hover:opacity-100">
-                {(t.status === "manual_required" || t.status === "ignored"
-                  || t.status === "retry_exhausted") && (
-                  <Btn onClick={() => act(t.id, "resync")}>同步</Btn>
-                )}
-                {!["ignored", "withdrawn", "ended", "submitted"].includes(t.status) && (
-                  <Btn onClick={() => act(t.id, "ignore")}>忽略</Btn>
-                )}
-              </div>
-            </div>
             );
-          }) : (
-            <div className="px-4 py-10 text-center text-sm text-[var(--ink-dim)]">没有匹配的任务</div>
+          }) : error ? (
+            <div className="px-4 py-10 text-center text-sm text-[var(--ink-dim)]">
+              数据暂时不可用，请点上方「重试」
+            </div>
+          ) : (
+            <div className="px-4 py-10 text-center text-sm text-[var(--ink-dim)]">
+              没有匹配的任务
+            </div>
           )}
         </div>
         {pages > 1 && (
-          <div className="mt-4 flex items-center justify-center gap-1">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-1">
             <Btn disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>‹ 上一页</Btn>
             {(() => {
               const nums: (number | string)[] = [];

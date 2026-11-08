@@ -20,9 +20,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <div className="aurora">
           <div className="glow3" />
         </div>
-        <div className="flex min-h-screen">
+        <div className="flex min-h-screen w-full">
           <Nav />
-          <main className="flex-1 px-8 py-8 md:px-10 max-w-6xl">{children}</main>
+          {/* min-w-0 让 flex 子项可以收缩；窄屏留出顶部条的高度，缩小内边距 */}
+          <main className="min-w-0 max-w-6xl flex-1 px-4 pb-8 pt-20 sm:px-6 md:px-10 md:pt-8">
+            {children}
+          </main>
         </div>
       </body>
     </html>

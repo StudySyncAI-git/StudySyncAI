@@ -23,9 +23,13 @@ interface Health {
   db: boolean;
 }
 
+/* 静态导出下路径可能带尾斜杠（/tasks/），统一去掉再比较，否则菜单永不高亮 */
+const norm = (p: string) => p.replace(/\/+$/, "") || "/";
+
 export function Nav() {
   const path = usePathname();
   const [h, setH] = useState<Health | null>(null);
+  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     const tick = () => api<Health>("/system/health").then(setH).catch(() => {});
@@ -33,6 +37,7 @@ export function Nav() {
     const t = setInterval(tick, 30000);
     return () => clearInterval(t);
   }, []);
+  useEffect(() => { setOpen(false); }, [path]);
 
   const Light = ({ on, label }: { on: boolean; label: string }) => (
     <div className="flex items-center gap-2">
@@ -45,50 +50,116 @@ export function Nav() {
     </div>
   );
 
+  const links = (
+    <nav className="flex flex-col gap-1">
+      {LINKS.map((l) => {
+        const active = norm(path) === norm(l.href);
+        return (
+          <Link
+            key={l.href}
+            href={l.href}
+            onClick={() => setOpen(false)}
+            className={`rounded-xl px-3 py-2 text-sm transition-all ${
+              active
+                ? "bg-[var(--accent)]/18 font-medium text-[var(--ink)] shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.35)]"
+                : "text-[var(--ink-dim)] hover:bg-white/6 hover:text-[var(--ink)]"
+            }`}
+          >
+            {l.label}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+
+  const footer = (
+    <div className="flex flex-col gap-2 px-1">
+      <ThemeToggle />
+      <div className="mt-2" />
+      <Light on={!!h?.chaoxing_session} label="学习通会话" />
+      <Light on={!!h?.ms_authed} label="Microsoft 授权" />
+      <Light on={!!h?.db} label="本地数据库" />
+      <Link
+        href="/login"
+        onClick={() => setOpen(false)}
+        className="mt-3 rounded-lg px-3 py-2 text-xs text-[var(--ink-dim)] transition-colors hover:bg-white/6 hover:text-[var(--ink)]"
+      >
+        登录 / 重新授权
+      </Link>
+    </div>
+  );
+
+  const brand = (
+    <div className="px-1">
+      <div className="text-lg font-semibold tracking-wide">StudySync</div>
+      <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
+        学习任务自动同步
+      </div>
+    </div>
+  );
+
   return (
     <>
-    <GlassGlow />
-    <aside className="sticky top-0 h-screen w-56 shrink-0 p-4">
-      <div className="glass-panel flex h-full flex-col rounded-3xl p-5">
-        <div className="mb-8 px-1">
-          <div className="text-lg font-semibold tracking-wide">StudySync</div>
-          <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
-            学习任务自动同步
+      <GlassGlow />
+
+      {/* 桌面：固定侧栏 */}
+      <aside className="sticky top-0 hidden h-screen w-56 shrink-0 p-4 md:block">
+        <div className="glass-panel flex h-full flex-col rounded-3xl p-5">
+          <div className="mb-8">{brand}</div>
+          {links}
+          <div className="mt-auto pt-6">{footer}</div>
+        </div>
+      </aside>
+
+      {/* 窄屏：顶部条 + 抽屉；侧栏不再占掉 224px 导致整页横向溢出 */}
+      <header
+        className="fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-3 border-b border-white/10 px-4 md:hidden"
+        style={{ backgroundColor: "var(--bg-base)" }}
+      >
+        <button
+          type="button"
+          aria-label="打开导航菜单"
+          onClick={() => setOpen(true)}
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-base text-[var(--ink)] transition-colors hover:bg-white/10"
+        >
+          ☰
+        </button>
+        <span className="text-base font-semibold tracking-wide">StudySync</span>
+        <span className="ml-auto flex items-center gap-1.5" aria-label="服务状态">
+          <span title="学习通会话" className={`h-2 w-2 rounded-full ${h?.chaoxing_session ? "bg-[var(--accent)]" : "bg-white/20"}`} />
+          <span title="Microsoft 授权" className={`h-2 w-2 rounded-full ${h?.ms_authed ? "bg-[var(--accent)]" : "bg-white/20"}`} />
+          <span title="本地数据库" className={`h-2 w-2 rounded-full ${h?.db ? "bg-[var(--accent)]" : "bg-white/20"}`} />
+        </span>
+      </header>
+
+      {open && (
+        <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-modal="true" aria-label="导航菜单">
+          <button
+            type="button"
+            aria-label="关闭导航菜单"
+            className="absolute inset-0 h-full w-full bg-black/60"
+            onClick={() => setOpen(false)}
+          />
+          <div
+            className="glass-panel absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col rounded-r-3xl p-5"
+            style={{ backgroundColor: "var(--glass-fallback)" }}
+          >
+            <div className="mb-8 flex items-start justify-between gap-2">
+              {brand}
+              <button
+                type="button"
+                aria-label="关闭"
+                onClick={() => setOpen(false)}
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-sm text-[var(--ink-dim)] transition-colors hover:bg-white/10 hover:text-[var(--ink)]"
+              >
+                ✕
+              </button>
+            </div>
+            {links}
+            <div className="mt-auto pt-6">{footer}</div>
           </div>
         </div>
-        <nav className="flex flex-col gap-1">
-          {LINKS.map((l) => {
-            const active = path === l.href;
-            return (
-              <Link
-                key={l.href}
-                href={l.href}
-                className={`rounded-xl px-3 py-2 text-sm transition-all ${
-                  active
-                    ? "bg-[var(--accent)]/18 font-medium text-[var(--ink)] shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.35)]"
-                    : "text-[var(--ink-dim)] hover:bg-white/6 hover:text-[var(--ink)]"
-                }`}
-              >
-                {l.label}
-              </Link>
-            );
-          })}
-        </nav>
-        <div className="mt-auto flex flex-col gap-2 px-1 pt-6">
-          <ThemeToggle />
-          <div className="mt-2" />
-          <Light on={!!h?.chaoxing_session} label="学习通会话" />
-          <Light on={!!h?.ms_authed} label="Microsoft 授权" />
-          <Light on={!!h?.db} label="本地数据库" />
-          <Link
-            href="/login"
-            className="mt-3 rounded-lg px-3 py-2 text-xs text-[var(--ink-dim)] transition-colors hover:bg-white/6 hover:text-[var(--ink)]"
-          >
-            登录 / 重新授权
-          </Link>
-        </div>
-      </div>
-    </aside>
+      )}
     </>
   );
 }
