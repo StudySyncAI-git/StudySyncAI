@@ -33,6 +33,10 @@ async def lifespan(_: FastAPI):
     if added:
         log.info("轻量迁移：补了 %d 列", added)
     sched = start_scheduler()
+    # 已登录但从未存过身份资料的老用户：后台补抓一次姓名/头像（失败静默）
+    import threading as _th
+    from app.sync.profile import backfill_if_missing
+    _th.Thread(target=backfill_if_missing, daemon=True).start()
     try:
         yield
     finally:

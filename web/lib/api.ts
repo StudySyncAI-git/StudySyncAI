@@ -16,6 +16,8 @@ export const patch = <T,>(path: string, body: unknown) =>
   api<T>(path, { method: "PATCH", body: JSON.stringify(body) });
 export const put = <T,>(path: string, body: unknown) =>
   api<T>(path, { method: "PUT", body: JSON.stringify(body) });
+export const del = <T,>(path: string) =>
+  api<T>(path, { method: "DELETE" });
 
 /* ===== 类型语义系统（四色编码）===== */
 export const TYPES: Record<string, { label: string; color: string }> = {

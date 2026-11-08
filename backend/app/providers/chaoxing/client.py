@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 
 import httpx
@@ -27,6 +28,36 @@ ANTISPIDER_MARKERS = ("antispiderShowVerify", "processVerify.ac")
 
 PASSPORT = "https://passport2.chaoxing.com"
 BASE = "https://i.chaoxing.com/base"
+SPACE = "https://i.chaoxing.com/space/index"
+
+
+def parse_profile(html: str) -> dict:
+    """个人空间页 → {name, uid, avatar, platform}。
+
+    实测字段位置（2026-11 探测）：
+    - 姓名：<p class="personalName" title="丁润祺">（title 与正文同值，取 title 更稳）
+    - 头像：photo.chaoxing.com/p/{uid}_80
+    - 平台名：<title>Account---勤信网络教学平台</title> 的 --- 之后
+    高校账号网页端无行政班字段，不硬造。
+    """
+    name = uid = platform = ""
+    m = re.search(r'class="personalName"[^>]*title="([^"]{1,32})"', html)
+    if m:
+        name = m.group(1).strip()
+    um = re.search(r"photo\.chaoxing\.com/p/(\d+)", html)
+    if um:
+        uid = um.group(1)
+    tm = re.search(r"<title>([^<]{2,64})</title>", html)
+    if tm:
+        title = re.sub(r"\s+", " ", tm.group(1)).strip()
+        # space 页 title 即平台名（如"勤信网络教学平台"）；settings 页是
+        # "Account---勤信网络教学平台" —— 取最后一段
+        platform = title.split("---")[-1].strip()
+    if not name and not uid:
+        return {}
+    return {"name": name, "uid": uid,
+            "avatar": f"https://photo.chaoxing.com/p/{uid}_80" if uid else "",
+            "platform": platform}
 
 
 class ChaoxingHTTP:
@@ -99,6 +130,14 @@ class ChaoxingHTTP:
         return self._guard(self._client.post(url, **kw))
 
     # ---------------- 会话探活 ----------------
+
+    def fetch_profile(self) -> dict:
+        """拉取个人空间页解析身份资料；任何失败返回空 dict，不阻塞调用方。"""
+        try:
+            return parse_profile(self.get(SPACE).text)
+        except Exception as e:  # noqa: BLE001 — 资料抓取绝不拖死授权主流程
+            log.warning("fetch_profile 失败（忽略）: %s", e)
+            return {}
 
     def is_healthy(self) -> bool:
         """轻量探活：个人空间 base 页可访问且未跳登录。"""

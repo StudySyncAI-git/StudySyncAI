@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, post } from "@/lib/api";
 
-interface CxState { status: string; qr_b64: string; msg: string; }
+interface CxState {
+  status: string; qr_b64: string; msg: string;
+  profile?: { name?: string; platform?: string; avatar?: string };
+}
 interface MsState { authed: boolean; flow: { status: string; user_code: string; url: string; msg: string; }; }
 
 export default function Login() {
@@ -33,6 +36,13 @@ export default function Login() {
     return () => clearInterval(t);
   }, [ms?.flow.status]);
 
+  // 授权成功 → 展示姓名并自动回首页（首页带 ?cxok=1 弹欢迎横幅）
+  useEffect(() => {
+    if (cx?.status !== "success") return;
+    const t = setTimeout(() => { window.location.href = "/?cxok=1"; }, 1600);
+    return () => clearTimeout(t);
+  }, [cx?.status]);
+
   const startQr = () => {
     post<CxState>("/auth/chaoxing/qr/start").then(setCx).catch(() => {});
   };
@@ -58,8 +68,18 @@ export default function Login() {
         {cx?.status === "success" ? (
           <div className="py-10">
             <div className="text-3xl">✓</div>
-            <div className="mt-3 text-sm text-[var(--accent)]">会话已建立</div>
-            <div className="mt-1 text-xs text-[var(--ink-dim)]">{cx.msg}</div>
+            <div className="mt-3 text-sm text-[var(--accent)]">授权成功</div>
+            {cx.profile?.name && (
+              <div className="mt-1 text-sm">
+                欢迎你，{cx.profile.name}
+                {cx.profile.platform ? (
+                  <span className="ml-1.5 text-xs text-[var(--ink-dim)]">
+                    （{cx.profile.platform}）
+                  </span>
+                ) : null}
+              </div>
+            )}
+            <div className="mt-1 text-xs text-[var(--ink-dim)]">正在返回首页…</div>
           </div>
         ) : cx?.qr_b64 && ["waiting", "scanned"].includes(cx.status) ? (
           <div>

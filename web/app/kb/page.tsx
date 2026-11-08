@@ -121,6 +121,63 @@ export default function KnowledgeBase() {
         文件只存本机。导入会自动下钻资料库里的文件夹。
       </p>
 
+      {/* 提问栏置顶：高频操作不该沉在课程列表下面 */}
+      <Section
+        title="提问"
+        right={
+          <select value={scope ?? ""} onChange={(e) => setScope(e.target.value ? Number(e.target.value) : null)}
+            className="rounded-lg bg-white/8 px-2 py-1 text-xs outline-none">
+            <option value="">全部课程</option>
+            {courses.filter((c) => c.chunks > 0).map((c) => (
+              <option key={c.id} value={c.id}>{c.name.slice(0, 14)}</option>
+            ))}
+          </select>
+        }
+      >
+        <div className="glass-panel mb-3 rounded-2xl p-4">
+          <div className="flex gap-2">
+            <input value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && !asking && ask()}
+              placeholder="如：期末论文的格式要求是什么？"
+              className="flex-1 rounded-lg bg-white/8 px-3 py-2 text-sm outline-none focus:bg-white/12" />
+            <Btn tone="primary" onClick={ask} disabled={asking}>
+              {asking ? "思考中…" : "提问"}
+            </Btn>
+          </div>
+        </div>
+        {chat.length > 0 && (
+          <div className="flex flex-col gap-3">
+            {chat.map((turn, i) => (
+              <div key={i} className="glass-panel rounded-2xl p-4">
+                <div className="mb-2 text-sm font-medium">问：{turn.q}</div>
+                {turn.error ? (
+                  <div className="text-xs text-[var(--c-exam)]">{turn.error}</div>
+                ) : (
+                  <div className="whitespace-pre-wrap text-sm leading-relaxed">{turn.a}</div>
+                )}
+                {turn.citations && turn.citations.length > 0 && (
+                  <div className="mt-3 border-t border-white/8 pt-2">
+                    <div className="mb-1 text-[11px] text-[var(--ink-dim)]">引用来源：</div>
+                    {turn.citations.map((c, j) => (
+                      <div key={j} className="mb-1 text-[11px] leading-relaxed text-[var(--ink-dim)]">
+                        [{j + 1}] {c.doc_name} · 第{c.page}处 · {c.text.slice(0, 60)}…
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        {chat.length === 0 && (
+          <div className="px-2 py-8 text-center text-xs text-[var(--ink-dim)]">
+            先在下方导入课程资料，然后就能提问了
+            {lr && lr.done > 0 && `（最近一次：${lr.course_name} ${lr.done} 个文件）`}
+          </div>
+        )}
+      </Section>
+
       <Section title="课程资料">
         {status?.running && (
           <div className="mb-3 rounded-xl bg-[var(--accent)]/12 px-4 py-2.5 text-xs text-[var(--accent)]">
@@ -184,62 +241,6 @@ export default function KnowledgeBase() {
                 这门课的资料库顶层没有条目（文件可能在文件夹里或章节中）
               </div>
             )}
-          </div>
-        )}
-      </Section>
-
-      <Section
-        title="提问"
-        right={
-          <select value={scope ?? ""} onChange={(e) => setScope(e.target.value ? Number(e.target.value) : null)}
-            className="rounded-lg bg-white/8 px-2 py-1 text-xs outline-none">
-            <option value="">全部课程</option>
-            {courses.filter((c) => c.chunks > 0).map((c) => (
-              <option key={c.id} value={c.id}>{c.name.slice(0, 14)}</option>
-            ))}
-          </select>
-        }
-      >
-        <div className="glass-panel mb-3 rounded-2xl p-4">
-          <div className="flex gap-2">
-            <input value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && !asking && ask()}
-              placeholder="如：期末论文的格式要求是什么？"
-              className="flex-1 rounded-lg bg-white/8 px-3 py-2 text-sm outline-none focus:bg-white/12" />
-            <Btn tone="primary" onClick={ask} disabled={asking}>
-              {asking ? "思考中…" : "提问"}
-            </Btn>
-          </div>
-        </div>
-        {chat.length > 0 && (
-          <div className="flex flex-col gap-3">
-            {chat.map((turn, i) => (
-              <div key={i} className="glass-panel rounded-2xl p-4">
-                <div className="mb-2 text-sm font-medium">问：{turn.q}</div>
-                {turn.error ? (
-                  <div className="text-xs text-[var(--c-exam)]">{turn.error}</div>
-                ) : (
-                  <div className="whitespace-pre-wrap text-sm leading-relaxed">{turn.a}</div>
-                )}
-                {turn.citations && turn.citations.length > 0 && (
-                  <div className="mt-3 border-t border-white/8 pt-2">
-                    <div className="mb-1 text-[11px] text-[var(--ink-dim)]">引用来源：</div>
-                    {turn.citations.map((c, j) => (
-                      <div key={j} className="mb-1 text-[11px] leading-relaxed text-[var(--ink-dim)]">
-                        [{j + 1}] {c.doc_name} · 第{c.page}处 · {c.text.slice(0, 60)}…
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-        {chat.length === 0 && (
-          <div className="px-2 py-8 text-center text-xs text-[var(--ink-dim)]">
-            先在上方导入课程资料，然后就能提问了
-            {lr && lr.done > 0 && `（最近一次：${lr.course_name} ${lr.done} 个文件）`}
           </div>
         )}
       </Section>

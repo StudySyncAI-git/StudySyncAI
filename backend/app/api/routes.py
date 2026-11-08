@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import threading
 import time
 
@@ -80,6 +81,7 @@ def health() -> dict:
 @router.get("/dashboard")
 def dashboard() -> dict:
     db = make_session()
+    from app.sync.profile import cx_profile
 
     def count(stmt) -> int:
         return db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
@@ -92,6 +94,7 @@ def dashboard() -> dict:
     # 最近一次成功轮询
     last_poll = db.scalar(select(func.max(SyncRecord.created_at)))
     return {
+        "cx_profile": cx_profile(db),
         "courses": count(select(Course.id)),
         "source_tasks": count(select(SourceTask.id)),
         "todo_mappings": count(select(TodoTask.id)),
@@ -759,7 +762,9 @@ def parse_reject(st_id: int) -> dict:
 
 # ---------------- 学习通扫码登录（线程化二维码流） ----------------
 
-_cx_state: dict = {"status": "idle", "qr_b64": "", "msg": "", "ts": 0.0}
+_cx_state: dict = {"status": "idle", "qr_b64": "", "msg": "", "ts": 0.0,
+                   "profile": {}}
+log = logging.getLogger("api.routes")
 _cx_lock = threading.Lock()
 
 
@@ -786,9 +791,18 @@ def _cx_login_worker() -> None:
         ok = False
         with _cx_lock:
             _cx_state["msg"] = f"登录异常: {e}"
+    prof: dict = {}
+    if ok:
+        # 授权成功 → 立刻抓姓名/头像存档（失败不拦"成功"状态）
+        from app.sync.profile import refresh_cx_profile
+        try:
+            prof = refresh_cx_profile() or {}
+        except Exception as e:  # noqa: BLE001
+            log.warning("授权后抓取资料失败（忽略）: %s", e)
     with _cx_lock:
         _cx_state["status"] = "success" if ok else "failed"
         _cx_state["qr_b64"] = ""
+        _cx_state["profile"] = prof
 
 
 @router.post("/auth/chaoxing/qr/start")
@@ -812,7 +826,9 @@ def cx_qr_poll() -> dict:
 @router.get("/auth/chaoxing/status")
 def cx_status() -> dict:
     from app.providers.chaoxing.client import ChaoxingHTTP
-    return {"has_session": ChaoxingHTTP().has_session()}
+    from app.sync.profile import cx_profile
+    return {"has_session": ChaoxingHTTP().has_session(),
+            "profile": cx_profile(make_session())}
 
 
 # ---------------- 微软设备码授权（线程化） ----------------
@@ -853,3 +869,50 @@ def ms_status() -> dict:
     from app.sync.graph_client import GraphClient
     return {"authed": GraphClient(get_settings()).has_refresh_token(),
             "flow": dict(_ms_state)}
+
+
+# ---------------- 专注与热力图（FR-9） ----------------
+
+@router.get("/focus/stats")
+def focus_stats(days: int = 182) -> dict:
+    from app.focus_service import stats_payload
+    return stats_payload(make_session(), days)
+
+
+@router.get("/focus/sessions")
+def focus_sessions(page: int = 1, page_size: int = 20) -> dict:
+    from app.focus_service import sessions_page
+    return sessions_page(make_session(), page, page_size)
+
+
+@router.post("/focus")
+def focus_add(body: dict) -> dict:
+    from app.focus_service import record_session
+    db = make_session()
+    try:
+        dur = int(body.get("duration_min", 0))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "duration_min 需为整数分钟"}
+    if not 1 <= dur <= 1440:
+        return {"ok": False, "error": "duration_min 需在 1~1440 分钟（一天上限）之间"}
+    course_id = body.get("course_id") or None
+    if course_id is not None:
+        if db.get(Course, int(course_id)) is None:
+            return {"ok": False, "error": "course_id 不存在"}
+    started_ms = body.get("started_ms")
+    try:
+        started_ms = int(started_ms) if started_ms else None
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "started_ms 需为 epoch 毫秒整数"}
+    fs = record_session(db, duration_min=dur, started_ms=started_ms,
+                        course_id=course_id,
+                        note=str(body.get("note", "") or "")[:200])
+    return {"ok": True, "id": fs.id, "duration_min": fs.duration_min}
+
+
+@router.delete("/focus/{session_id}")
+def focus_delete(session_id: int) -> dict:
+    from app.focus_service import delete_session
+    if delete_session(make_session(), session_id):
+        return {"ok": True}
+    return {"ok": False, "error": "记录不存在"}

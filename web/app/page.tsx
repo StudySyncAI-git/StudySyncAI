@@ -10,6 +10,7 @@ interface DoneItem {
 }
 
 interface Dash {
+  cx_profile?: { name?: string; uid?: string; avatar?: string; platform?: string };
   courses: number;
   source_tasks: number;
   todo_mappings: number;
@@ -34,6 +35,29 @@ export default function Dashboard() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
   const [showTrash, setShowTrash] = useState(false);
+  const [cxok, setCxok] = useState(false);
+  const [q, setQ] = useState("");
+
+  /* 主页搜索：回车带 ?q= 跳任务页（任务页会自动落地过滤） */
+  const goSearch = () => {
+    const s = q.trim();
+    window.location.href = s ? `/tasks/?q=${encodeURIComponent(s)}` : "/tasks/";
+  };
+
+  /* 从登录页授权成功跳回（?cxok=1）：清 URL 参数 + 弹欢迎横幅 */
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("cxok") === "1") {
+      setCxok(true);
+      window.history.replaceState({}, "", "/");
+    }
+  }, []);
+  useEffect(() => {
+    if (!cxok) return;
+    setNote({
+      tone: "ok",
+      text: `✓ 学习通授权成功${d?.cx_profile?.name ? `，欢迎回来，${d.cx_profile.name}` : "，会话已建立"}`,
+    });
+  }, [cxok, d?.cx_profile?.name]);
 
   const act = async (id: number, op: "delete" | "restore" | "reopen") => {
     await post(`/tasks/${id}/${op}`).catch(() => {});
@@ -92,6 +116,29 @@ export default function Dashboard() {
       )}
       {/* 签名时刻：今日焦点玻璃卡 */}
       <div className="glass-panel mb-8 rounded-3xl p-8">
+        {(d?.cx_profile?.name || cxok) && (
+          <div className="mb-5 flex items-center gap-3">
+            {d?.cx_profile?.avatar ? (
+              <img
+                src={d.cx_profile.avatar}
+                alt={d.cx_profile.name ?? "头像"}
+                referrerPolicy="no-referrer"
+                className="h-10 w-10 rounded-full object-cover ring-1 ring-white/25"
+                onError={(e) => { e.currentTarget.style.display = "none"; }}
+              />
+            ) : null}
+            <div>
+              <div className="text-sm font-medium">
+                你好{d?.cx_profile?.name ? `，${d.cx_profile.name}` : ""} 👋
+              </div>
+              {d?.cx_profile?.platform && (
+                <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
+                  {d.cx_profile.platform} · 学习通账号已连接
+                </div>
+              )}
+            </div>
+          </div>
+        )}
         <div className="flex flex-wrap items-end justify-between gap-6">
           <div>
             <div className="text-xs tracking-widest text-[var(--ink-dim)]">
@@ -123,7 +170,15 @@ export default function Dashboard() {
               </div>
             ))}
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <form onSubmit={(e) => { e.preventDefault(); goSearch(); }}
+              className="flex items-center gap-2 rounded-xl bg-white/8 px-3 py-1.5 transition-colors focus-within:bg-white/14 focus-within:shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.35)]">
+              <span className="text-xs opacity-50">🔍</span>
+              <input value={q} onChange={(e) => setQ(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); goSearch(); } }}
+                placeholder="搜索任务…"
+                className="w-24 bg-transparent text-xs outline-none placeholder:text-[var(--ink-dim)] sm:w-36" />
+            </form>
             <AddTaskButton onDone={load} />
             <Btn tone="primary" onClick={poll} disabled={busy}>
               {busy ? "采集中…" : "立即采集一轮"}

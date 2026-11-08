@@ -108,3 +108,15 @@ class UserSetting(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class FocusSession(Base):
+    """专注会话（FR-9）：计时器/手动补录产生的学习时长，热力图的数据源。
+    started_at 存 naive UTC；聚合按北京时间分日（深夜学习不能算错天）。"""
+    __tablename__ = "focus_sessions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    duration_min: Mapped[int] = mapped_column(Integer)  # 1~1440
+    course_id: Mapped[int | None] = mapped_column(ForeignKey("courses.id"), nullable=True)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
