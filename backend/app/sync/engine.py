@@ -351,6 +351,42 @@ class SyncEngine:
         self.db.commit()
         return SyncResult("skipped", st.id, "已结束，标记完成")
 
+    def reopen(self, st: SourceTask) -> SyncResult:
+        """撤销完成（取消勾选）：任务回到进行中，远端待办重新激活，提醒标记清除。"""
+        if st.status not in ("submitted", "ended"):
+            return SyncResult("error", st.id, f"状态 {st.status} 不可恢复")
+        mapping = self.db.execute(select(TodoTask).where(
+            TodoTask.source_task_id == st.id)).scalar_one_or_none()
+        if mapping is not None and self.graph is not None \
+                and mapping.remote_status == "completed":
+            try:
+                patch = {"status": "notStarted"}
+                try:
+                    data = json.loads(st.raw_json or "{}")
+                    due = data.get("due_at")
+                    if due:
+                        from datetime import datetime as _dt, timezone as _tz3
+                        d = _dt.fromisoformat(due)
+                        if d.tzinfo is None:
+                            d = d.replace(tzinfo=_tz3.utc)
+                        if d > _dt.now(_tz3.utc):  # 截止仍在未来 → 重设提醒
+                            patch["reminderDateTime"] = _dtz(d - timedelta(hours=24))
+                            patch["isReminderOn"] = True
+                except (ValueError, KeyError):
+                    pass
+                self.graph.update_task(mapping.ms_list_id, mapping.ms_task_id, patch)
+                mapping.remote_status = "active"
+            except GraphError as e:
+                return SyncResult("error", st.id, str(e))
+        st.status = "synced"
+        # 清除已触发的提醒标记，恢复后可再次提醒
+        for row in self.db.scalars(select(UserSetting).where(
+                UserSetting.key.like(f"rm:{st.id}:%"))).all():
+            self.db.delete(row)
+        self.db.commit()
+        log.info("reopened: %s（回到进行中）", st.title)
+        return SyncResult("updated", st.id, "已恢复为进行中")
+
     def mark_submitted(self, st: SourceTask) -> SyncResult:
         """任务在源端已提交（FR-3.11）→ To Do 待办自动打勾完成（不加任何标注）。"""
         if st.status == "submitted":

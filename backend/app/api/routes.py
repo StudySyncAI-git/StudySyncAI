@@ -318,6 +318,21 @@ def task_complete(st_id: int) -> dict:
     return {"action": r.action, "detail": r.detail}
 
 
+@router.post("/tasks/{st_id}/reopen")
+def task_reopen(st_id: int) -> dict:
+    """撤销完成（取消勾选）：任务回到进行中，远端待办重新激活。"""
+    from app.sync.engine import SyncEngine
+    from app.sync.graph_client import GraphClient
+
+    s = get_settings()
+    db = make_session()
+    st = db.get(SourceTask, st_id)
+    if st is None:
+        return {"error": "not_found"}
+    r = SyncEngine(db, GraphClient(s), s.todo_list_name).reopen(st)
+    return {"action": r.action, "detail": r.detail}
+
+
 @router.post("/tasks/{st_id}/delete")
 def task_delete(st_id: int) -> dict:
     """软删除（本地视图移除；可恢复）。记录原状态供一键还原。"""

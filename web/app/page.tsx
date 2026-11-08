@@ -35,7 +35,7 @@ export default function Dashboard() {
   const [note, setNote] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
   const [showTrash, setShowTrash] = useState(false);
 
-  const act = async (id: number, op: "delete" | "restore") => {
+  const act = async (id: number, op: "delete" | "restore" | "reopen") => {
     await post(`/tasks/${id}/${op}`).catch(() => {});
     if (op === "delete") setShowTrash(true);  // 删除后立即展开回收站，恢复键触手可及
     load();
@@ -211,10 +211,16 @@ export default function Dashboard() {
                 <span className="mx-2 opacity-40">·</span>
                 {t.title}
               </span>
-              <button onClick={() => act(t.id, "delete")} title="删除（可从回收站恢复）"
-                className="shrink-0 rounded-md px-2 py-1 text-xs text-[var(--ink-dim)] opacity-0 transition-all hover:bg-[var(--c-exam)]/15 hover:text-[var(--c-exam)] group-hover:opacity-100">
-                ✕
-              </button>
+              <span className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                <button onClick={() => act(t.id, "reopen")} title="恢复为进行中（取消勾选）"
+                  className="rounded-md px-2 py-1 text-xs text-[var(--ink-dim)] transition-colors hover:bg-[var(--accent)]/15 hover:text-[var(--accent)]">
+                  ↩
+                </button>
+                <button onClick={() => act(t.id, "delete")} title="删除（可从回收站恢复）"
+                  className="rounded-md px-2 py-1 text-xs text-[var(--ink-dim)] transition-colors hover:bg-[var(--c-exam)]/15 hover:text-[var(--c-exam)]">
+                  ✕
+                </button>
+              </span>
             </div>
           )) : (
             <div className="px-4 py-8 text-center text-xs text-[var(--ink-dim)]">
