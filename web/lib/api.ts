@@ -32,6 +32,7 @@ export const STATUS_LABEL: Record<string, string> = {
   manual_required: "待人工确认", parse_failed: "解析失败", sync_failed: "同步失败",
   withdrawn: "已撤回", ended: "已结束", submitted: "已提交",
   retry_exhausted: "重试超限", course_disabled: "课程已关同步",
+  viewed: "已阅读", deleted: "已删除",
 };
 
 export function fmtDue(iso: string | null | undefined): string {

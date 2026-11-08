@@ -115,6 +115,11 @@ def enrich_notice(task: CanonicalTask, llm, settings: Settings):
 def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
               llm=None) -> dict:
     # 生效配置 = .env + 设置页覆盖（AI 开关/模型/频率等界面改动即刻作用）
+    # 【通知处理规则 2026-11-08 用户裁定】
+    #   ① 系统模板通知（学习通知）→ 确定性解析进任务（主力，不经 AI）
+    #   ② 老师手写·未读 → AI 分类，「该进任务的进任务」（低置信进人工确认）
+    #   ③ 老师手写·已读（isread=1，用户在学习通看过了）→ 一律静默（status=viewed，
+    #      不建任务、不提醒、不在默认列表出现）——「已经看过的就不要再来了」
     from app.core.settings_service import effective_settings
     settings = effective_settings(db, settings)
     provider = ChaoxingProvider(
@@ -127,7 +132,7 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         llm = candidate if candidate.available else None
     stats: dict = {"tasks": 0, "created": 0, "updated": 0, "skipped": 0,
                    "recorded": 0, "errors": 0, "requests": 0,
-                   "ai_parsed": 0, "ai_manual": 0}
+                   "ai_parsed": 0, "ai_manual": 0, "viewed": 0}
     try:
         if not provider.is_healthy():
             stats["error"] = "login_expired"
@@ -146,8 +151,25 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         stats["backfill"] = pages > 1
         all_tasks = provider.fetch_tasks(notice_pages=pages)
         for raw_task in all_tasks:
-            task, analysis, verdict = (raw_task, None, None)
-            if llm is not None:
+            task = raw_task
+            teacher_handwritten = (task.item_type == "notice"
+                                   and task.raw_payload.get("sender") not in ("学习通知", ""))
+            # 已读闸门：老师手写通知且用户已读 → 静默
+            if teacher_handwritten and task.raw_payload.get("viewed"):
+                course, enabled = resolve_course(db, course_list, task)
+                r = engine.push(course, task, allow_sync=False)
+                from app.models import SourceTask as _ST
+                st = db.get(_ST, r.source_task_id)
+                if st is not None and st.status in ("ignored", "recorded", "discovered"):
+                    st.status = "viewed"
+                stats["tasks"] += 1
+                stats["viewed"] += 1
+                stats[r.action] = stats.get(r.action, 0) + 1
+                db.commit()
+                continue
+            # 未读的老师手写通知 → AI 分类（该进任务的进任务）
+            analysis, verdict = None, None
+            if teacher_handwritten and llm is not None:
                 task, analysis, verdict = enrich_notice(raw_task, llm, settings)
             course, enabled = resolve_course(db, course_list, task)
             r = engine.push(course, task, allow_sync=enabled)

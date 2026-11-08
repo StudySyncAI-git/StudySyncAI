@@ -205,6 +205,10 @@ class SyncEngine:
             st.status = "recorded"
             self.db.commit()
             return SyncResult("recorded", st.id, "仅入库（未连接 To Do）")
+        if task.raw_payload.get("viewed") and task.item_type == "notice":
+            st.status = "viewed"  # 已读通知：静默（不建待办、不进默认列表）
+            self.db.commit()
+            return SyncResult("skipped", st.id, "已读通知，静默")
         if not allow_sync:
             st.status = "course_disabled"
             self.db.commit()

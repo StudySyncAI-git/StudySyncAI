@@ -70,6 +70,9 @@ def notice_to_task(raw: dict) -> tuple[CanonicalTask | None, str | None]:
     send_time = bj_to_utc(raw.get("sendTime") or "")
 
     def base_task(item_type: str, name: str, desc: str | None) -> CanonicalTask:
+        # isread：用户是否已在学习通读过——已读通知一律静默（产品规则：
+        # 「已经看过的通知就不要再来了」，未读的才允许 AI 分类进任务）
+        viewed = str(raw.get("isread", "0")) == "1"
         return CanonicalTask(
             provider="chaoxing", provider_course_id="", clazz_id="",
             item_type=item_type, provider_item_id=provider_item_id,
@@ -79,7 +82,8 @@ def notice_to_task(raw: dict) -> tuple[CanonicalTask | None, str | None]:
             raw_payload={"title": title, "content": content,
                          "sender": raw.get("createrName", ""),
                          "toclazzs": raw.get("toclazzs"),
-                         "sendTime": raw.get("sendTime", "")})
+                         "sendTime": raw.get("sendTime", ""),
+                         "viewed": viewed})
 
     # 状态事件优先判定：打回/催交/互评类通知正文也含完整发布模板，
     # 若先走模板匹配会把同一作业重复建任务（V0.4 将按 course+title 关联原任务）
