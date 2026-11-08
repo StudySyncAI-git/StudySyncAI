@@ -12,7 +12,7 @@ from datetime import date
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.core import security
 from app.core.config import Settings
@@ -29,6 +29,12 @@ class NoticeAnalysis(BaseModel):
     due_at: str | None = Field(default=None, description="北京时间 ISO，无明确时间则 null")
     confidence: float = Field(ge=0, le=1, description="判断置信度")
     reason: str = Field(default="", description="判断理由（一句话）")
+
+    @field_validator("due_at", mode="before")
+    @classmethod
+    def _clean_due(cls, v: object) -> None | object:
+        # 网关/模型有时把 JSON null 写成字符串 "null"/"None"
+        return None if (isinstance(v, str) and v.strip().lower() in ("null", "none", "")) else v
 
 
 _JSON_SCHEMA: dict[str, Any] = {
@@ -69,32 +75,74 @@ class LLMClient:
         """单条通知 → 结构化分析。失败（网络/格式/无 Key）返回 None，由调用方降级。"""
         if not self.available:
             return None
-        body = {
-            "model": self.model,
-            "messages": [
-                {"role": "system",
-                 "content": SYSTEM_PROMPT.format(today=today.isoformat())},
-                {"role": "user",
-                 "content": USER_TEMPLATE.format(
-                     course=course or "未知", sender=sender or "老师",
-                     title=title, content=content[:1500])},
-            ],
-            "response_format": {"type": "json_schema", "json_schema": _JSON_SCHEMA},
-            "temperature": 0.1,
-            "max_tokens": 500,
-        }
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT.format(today=today.isoformat())},
+            {"role": "user", "content": USER_TEMPLATE.format(
+                course=course or "未知", sender=sender or "老师",
+                title=title, content=content[:1500])},
+        ]
+        # 第一层：json_schema 严格输出
+        body = {"model": self.model, "messages": messages,
+                "response_format": {"type": "json_schema", "json_schema": _JSON_SCHEMA},
+                "temperature": 0.1, "max_tokens": 800}
+        raw = self._chat(body)
+        # 第二层：content 空或非法 → 去掉 response_format 用提示词约束重试
+        if raw is None:
+            log.info("json_schema 模式未取到内容，降级重试")
+            body2 = {"model": self.model, "messages": messages + [
+                {"role": "system", "content": "只输出一个 JSON 对象，不要任何其他文字。"}],
+                "temperature": 0.1, "max_tokens": 800}
+            raw = self._chat(body2)
+        if raw is None:
+            return None
+        # 第三层：剥掉可能的 markdown 围栏与前后杂文字
+        text = raw.strip()
+        if text.startswith("```"):
+            text = text.strip("`").lstrip("json").strip()
+        if not text.startswith("{"):
+            i, j = text.find("{"), text.rfind("}")
+            if i >= 0 and j > i:
+                text = text[i:j + 1]
         try:
-            r = httpx.post(
-                f"{self.base_url}/chat/completions", json=body,
-                headers={"Authorization": f"Bearer {self.api_key}"}, timeout=60)
+            return NoticeAnalysis.model_validate(json.loads(text))
+        except (json.JSONDecodeError, ValidationError, ValueError) as e:
+            # 空对象/缺字段（长文本 + 严格 schema 的边缘案例）：补一条硬性要求重试一次
+            log.info("LLM 输出异常（%s），重试一次", e)
+            body3 = {**body, "messages": messages + [
+                {"role": "system", "content": "上次输出不完整。重新输出，必须包含全部六个字段："
+                 "classification、title、description、due_at、confidence、reason。"}]}
+            raw3 = self._chat(body3)
+            if raw3:
+                t3 = raw3.strip()
+                i, j = t3.find("{"), t3.rfind("}")
+                if i >= 0 and j > i:
+                    try:
+                        return NoticeAnalysis.model_validate(json.loads(t3[i:j + 1]))
+                    except (json.JSONDecodeError, ValidationError, ValueError):
+                        pass
+            return None
+
+    def _chat(self, body: dict) -> str | None:
+        """发起对话，稳健提取 content（兼容思考型模型的空 content / reasoning_content）。"""
+        try:
+            r = httpx.post(f"{self.base_url}/chat/completions", json=body,
+                           headers={"Authorization": f"Bearer {self.api_key}"},
+                           timeout=120)
             if r.status_code != 200:
                 log.warning("LLM 调用失败 %s: %s", r.status_code, r.text[:200])
                 return None
-            raw = r.json()["choices"][0]["message"]["content"]
-            return NoticeAnalysis.model_validate(json.loads(raw))
-        except (httpx.HTTPError, KeyError, json.JSONDecodeError, ValidationError,
-                ValueError) as e:
-            log.warning("LLM 解析异常: %s", e)
+            msg = r.json()["choices"][0]["message"]
+            content = msg.get("content")
+            if isinstance(content, str) and content.strip():
+                return content
+            # 思考型模型：答案可能藏在 reasoning_content，或整体在别处
+            for k in ("reasoning_content", "reasoning"):
+                v = msg.get(k)
+                if isinstance(v, str) and "{" in v:
+                    return v
+            return None
+        except (httpx.HTTPError, KeyError, ValueError) as e:
+            log.warning("LLM 请求异常: %s", e)
             return None
 
     @staticmethod
