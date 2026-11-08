@@ -11,6 +11,7 @@ interface SettingsResp {
   note?: string;
 }
 
+
 const FIELDS: { key: string; label: string; hint: string; type?: string;
   options?: [string, string][] }[] = [
   { key: "poll_enabled", label: "自动轮询", hint: "关闭后仅手动采集", type: "bool" },
@@ -47,9 +48,10 @@ export default function Settings() {
       else if (f.type === "number") body[f.key] = Number(raw);
       else body[f.key] = raw;
     }
-    const r = await put<SettingsResp>("/settings", body).catch((e: Error) => ({
-      settings: {}, overridden: [], rejected_keys: [e.message],
-    }));
+    const r = await put<SettingsResp>("/settings", body).catch(
+      (e: Error): SettingsResp => ({
+        settings: {}, overridden: [], rejected_keys: [e.message],
+      }));
     setMsg(`已保存${r.rejected_keys?.length ? `（未接受字段：${r.rejected_keys.join(", ")}）` : ""}`
       + (r.note ? ` · ${r.note}` : ""));
     setData(r);

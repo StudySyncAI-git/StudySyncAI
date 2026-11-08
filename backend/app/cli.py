@@ -1,4 +1,4 @@
-"""StudySync AI CLI（V0.2）。
+"""StudySync AI CLI（V1.0）。
 
 用法：
   python -m app.cli init                 # 建库（alembic 迁移）
@@ -6,6 +6,9 @@
   python -m app.cli login-chaoxing       # 学习通扫码登录（Cookie 入 keyring）
   python -m app.cli demo-push [--bump]   # MockProvider → To Do 全链路演示
   python -m app.cli poll [--no-push]     # 单轮采集（默认同步 To Do；--no-push 仅入库）
+  python -m app.cli serve                # 完整服务（API+调度器+界面）http://127.0.0.1:8710
+  python -m app.cli autostart            # 注册开机自启（--remove 注销）
+  python -m app.cli parse-queue          # AI 人工确认队列
   python -m app.cli status               # 数据库与授权状态
 """
 from __future__ import annotations
@@ -210,6 +213,40 @@ def cmd_serve() -> int:
     return 0
 
 
+def cmd_autostart(install: bool) -> int:
+    """注册/注销开机自启（当前用户 Run 注册表键：登录即启动服务并打开界面）。"""
+    import winreg
+    from pathlib import Path
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    bat = backend_dir / "scripts" / "StudySyncAutostart.bat"
+    run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    name = "StudySyncAI"
+    if install:
+        bat.parent.mkdir(exist_ok=True)
+        bat.write_text(
+            "@echo off\r\n"
+            f'cd /d "{backend_dir}"\r\n'
+            f'start "StudySync" /min ".venv\\Scripts\\python.exe" -m app.cli serve\r\n'
+            "timeout /t 6 /nobreak >nul\r\n"
+            'start "" "http://127.0.0.1:8710"\r\n',
+            encoding="gbk")  # cmd 代码页 936：中文路径需 ANSI 编码
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0,
+                            winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, f'"{bat}"')
+        _out(f"[OK] 开机自启已注册（当前用户登录时生效）")
+        _out(f"     启动脚本：{bat}")
+        return 0
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0,
+                            winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, name)
+        _out("[OK] 开机自启已注销")
+    except FileNotFoundError:
+        _out("[SKIP] 本来就没有注册")
+    return 0
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -249,6 +286,10 @@ def main() -> int:
             return 2
     if cmd == "serve":
         return cmd_serve()
+    if cmd == "autostart":
+        return cmd_autostart("--remove" not in args)
+    if cmd == "uninstall-autostart":
+        return cmd_autostart(False)
     _out(f"未知命令: {cmd}\n{__doc__}")
     return 2
 

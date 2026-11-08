@@ -14,14 +14,15 @@ export function AddTaskButton({ onDone, label = "＋ 添加任务" }: {
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
+  interface CustomResp { action?: string; detail?: string; error?: string; title?: string }
   const submit = async () => {
     setBusy(true);
     const body = mode === "link"
       ? { url: form.url }
       : { title: form.title, course_name: form.course_name || undefined,
           item_type: form.item_type, due_at: form.due_at || undefined };
-    const r = await post<{ action?: string; detail?: string; error?: string; title?: string }>(
-      "/tasks/custom", body).catch((e: Error) => ({ error: e.message }));
+    const r = await post<CustomResp>("/tasks/custom", body)
+      .catch((e: Error): CustomResp => ({ error: e.message }));
     setBusy(false);
     if (r.error) {
       setMsg(r.error);

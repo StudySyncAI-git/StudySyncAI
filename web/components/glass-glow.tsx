@@ -18,7 +18,7 @@ export function GlassGlow() {
       queued = false;
       const e = last;
       if (!e || !e.target || !(e.target instanceof Element)) return;
-      const el = e.target.closest(SELECTOR);
+      const el = e.target.closest<HTMLElement>(SELECTOR);
       if (!el) return;
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height) return;

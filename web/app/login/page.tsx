@@ -34,7 +34,7 @@ export default function Login() {
   }, [ms?.flow.status]);
 
   const startQr = () => {
-    post("/auth/chaoxing/qr/start").then(setCx).catch(() => {});
+    post<CxState>("/auth/chaoxing/qr/start").then(setCx).catch(() => {});
   };
   const startMs = () => {
     post("/auth/microsoft/device/start").catch(() => {});

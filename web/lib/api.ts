@@ -10,12 +10,12 @@ export async function api<T = unknown>(path: string, opts?: RequestInit): Promis
   return r.json() as Promise<T>;
 }
 
-export const post = (path: string, body?: unknown) =>
-  api(path, { method: "POST", body: body ? JSON.stringify(body) : undefined });
-export const patch = (path: string, body: unknown) =>
-  api(path, { method: "PATCH", body: JSON.stringify(body) });
-export const put = (path: string, body: unknown) =>
-  api(path, { method: "PUT", body: JSON.stringify(body) });
+export const post = <T,>(path: string, body?: unknown) =>
+  api<T>(path, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+export const patch = <T,>(path: string, body: unknown) =>
+  api<T>(path, { method: "PATCH", body: JSON.stringify(body) });
+export const put = <T,>(path: string, body: unknown) =>
+  api<T>(path, { method: "PUT", body: JSON.stringify(body) });
 
 /* ===== 类型语义系统（四色编码）===== */
 export const TYPES: Record<string, { label: string; color: string }> = {

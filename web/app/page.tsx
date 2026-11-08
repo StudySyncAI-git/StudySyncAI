@@ -17,6 +17,12 @@ interface Dash {
   last_sync_at: string | null;
 }
 
+interface PollResp {
+  ok?: boolean; error?: string; message?: string; note?: string;
+  tasks?: number; created?: number; updated?: number;
+  skipped?: number; requests?: number; elapsed_s?: number;
+}
+
 export default function Dashboard() {
   const [d, setD] = useState<Dash | null>(null);
   const [busy, setBusy] = useState(false);
@@ -36,8 +42,8 @@ export default function Dashboard() {
   const poll = async () => {
     setBusy(true);
     setNote(null);
-    const r = await post<Dash & { error?: string; message?: string }>("/poll").catch((e: Error) =>
-      ({ error: "request_failed", message: e.message } as never));
+    const r: PollResp = await post<PollResp>("/poll")
+      .catch((e: Error): PollResp => ({ ok: false, error: "request_failed", message: e.message }));
     if (r?.error === "login_expired") {
       setNote({ tone: "warn", text: "学习通会话已过期——请到「登录 / 重新授权」页扫码恢复" });
     } else if (r?.error === "antispider") {

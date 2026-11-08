@@ -6,6 +6,7 @@ import { Section } from "@/components/ui";
 
 interface Course {
   id: number; name: string; teacher: string; provider: string;
+  provider_course_id: string;
   sync_enabled: boolean; total_tasks: number;
   task_counts: Record<string, number>;
 }
