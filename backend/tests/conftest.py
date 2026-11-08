@@ -32,6 +32,13 @@ class FakeGraph:
     def ensure_list(self, name: str) -> str:
         return "list-1"
 
+    def list_lists(self) -> list[dict]:
+        return [{"id": "list-1", "displayName": "任务",
+                 "wellknownListName": "defaultList"}]
+
+    def has_refresh_token(self) -> bool:
+        return True
+
     def create_task(self, list_id: str, payload: dict) -> dict:
         if self.fail_next:
             self.fail_next = False

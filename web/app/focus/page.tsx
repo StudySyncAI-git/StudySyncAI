@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, del, post } from "@/lib/api";
 import { Btn, Section } from "@/components/ui";
 
@@ -49,6 +49,14 @@ export default function Focus() {
   const [saveCourse, setSaveCourse] = useState("");
   const [saveNote, setSaveNote] = useState("");
 
+  // 计时真相源：时间戳差值（浏览器后台会节流 setInterval，累加秒数会越走越慢；
+  // 改成「现在 − 起点 − 累计暂停」，回前台一次 tick 就自动校正）
+  const startRef = useRef(0);
+  const pausedTotalRef = useRef(0);
+  const pausedAtRef = useRef(0);
+  const elapsedSec = () =>
+    Math.max(0, Math.floor((Date.now() - startRef.current - pausedTotalRef.current) / 1000));
+
   // 手动补录
   const [mMin, setMMin] = useState("");
   const [mDate, setMDate] = useState(localDate());
@@ -58,8 +66,13 @@ export default function Focus() {
 
   useEffect(() => {
     if (phase !== "run") return;
-    const t = setInterval(() => setSec((s) => s + 1), 1000);
-    return () => clearInterval(t);
+    const tick = () => setSec(elapsedSec());
+    tick();
+    const t = setInterval(tick, 1000);
+    // 从别的标签页切回来时立刻校正一次，不等下一秒
+    const onVis = () => { if (!document.hidden) tick(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
   }, [phase]);
 
   const load = useCallback(async () => {
@@ -265,14 +278,23 @@ export default function Focus() {
 
                 <div className="mt-5">
                   {phase === "idle" && (
-                    <button onClick={() => { setStartEpoch(Date.now()); setSec(0); setPhase("run"); }}
+                    <button onClick={() => {
+                      startRef.current = Date.now();
+                      pausedTotalRef.current = 0;
+                      pausedAtRef.current = 0;
+                      setStartEpoch(startRef.current);
+                      setSec(0); setPhase("run");
+                    }}
                       className="w-full rounded-xl bg-[var(--accent)]/20 px-4 py-2.5 text-sm shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.4)] transition-colors hover:bg-[var(--accent)]/30">
                       ▶ 开始专注
                     </button>
                   )}
                   {phase === "run" && (
                     <div className="flex gap-2">
-                      <button onClick={() => setPhase("pause")}
+                      <button onClick={() => {
+                        pausedAtRef.current = Date.now();
+                        setPhase("pause");
+                      }}
                         className="flex-1 rounded-xl bg-white/8 px-4 py-2 text-sm transition-colors hover:bg-white/12">
                         ⏸ 暂停
                       </button>
@@ -284,7 +306,13 @@ export default function Focus() {
                   )}
                   {phase === "pause" && (
                     <div className="flex gap-2">
-                      <button onClick={() => setPhase("run")}
+                      <button onClick={() => {
+                        if (pausedAtRef.current) {
+                          pausedTotalRef.current += Date.now() - pausedAtRef.current;
+                          pausedAtRef.current = 0;
+                        }
+                        setPhase("run");
+                      }}
                         className="flex-1 rounded-xl bg-[var(--accent)]/20 px-4 py-2 text-sm shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.4)] transition-colors hover:bg-[var(--accent)]/30">
                         ▶ 继续
                       </button>

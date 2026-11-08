@@ -142,6 +142,10 @@ class GraphClient:
 
     # ---------------- To Do ----------------
 
+    def list_lists(self) -> list[dict[str, Any]]:
+        """全部 To Do 列表（任务中心枚举用）。"""
+        return self._g("GET", "/me/todo/lists").json().get("value", [])
+
     def ensure_list(self, name: str) -> str:
         """解析目标列表：name 为空 = 系统默认列表（defaultList，客户端显示「任务」）；
         非空 = 按名称查找专用列表，不存在才创建。
@@ -149,8 +153,7 @@ class GraphClient:
         注意：自定义列表的 wellknownListName 实测见过三种值：""（组织账号）、
         JSON null、以及字符串 "none"（个人账号，最坑）——三种都视为非知名列表。
         """
-        r = self._g("GET", "/me/todo/lists")
-        for lst in r.json().get("value", []):
+        for lst in self.list_lists():
             wk = lst.get("wellknownListName")
             is_custom = wk in ("", None, "none")
             if not name and wk == "defaultList":

@@ -924,3 +924,64 @@ def focus_delete(session_id: int) -> dict:
     if delete_session(make_session(), session_id):
         return {"ok": True}
     return {"ok": False, "error": "记录不存在"}
+
+
+# ---------------- 任务中心（FR-8 V1.2：local/todo/both 三模式） ----------------
+
+@router.get("/center/tasks")
+def center_tasks(mode: str = "both") -> dict:
+    """任务中心统一视图。mode=local 仅本地（无微软账号可用）/ todo 仅 To Do / both 合并。"""
+    from app.sync.center import center_payload
+
+    return center_payload(make_session(), get_settings(), mode)
+
+
+@router.post("/center/todo/complete")
+def center_todo_complete(body: dict) -> dict:
+    """To Do 端勾选/取消勾选。若该远端任务映射了本地任务（st_id），
+    走本地完成/重开全链路（远端打勾 + recurrence 生成下一轮 + 提醒注销）。"""
+    list_id = str(body.get("list_id") or "")
+    task_id = str(body.get("task_id") or "")
+    done = bool(body.get("done"))
+    st_id = body.get("st_id")
+    if not list_id or not task_id:
+        return {"ok": False, "error": "缺少 list_id / task_id"}
+
+    from app.sync.graph_client import GraphClient, GraphError
+
+    try:
+        if st_id:  # 有本地映射 → 复用全链路（内含远端 PATCH，幂等）
+            r = task_reopen(int(st_id)) if not done else task_complete(int(st_id))
+            if "error" in r:
+                return {"ok": False, "error": r["error"]}
+        else:  # 纯远端任务 → 只 PATCH 远端状态
+            GraphClient(get_settings()).update_task(
+                list_id, task_id,
+                {"status": "completed" if done else "notStarted"})
+    except GraphError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "done": done}
+
+
+@router.post("/center/todo/task")
+def center_todo_add(body: dict) -> dict:
+    """todo 模式快速添加：直接在 To Do 指定列表建任务（不进本地库）。"""
+    title = str(body.get("title") or "").strip()
+    list_id = str(body.get("list_id") or "").strip()
+    if not title:
+        return {"ok": False, "error": "标题不能为空"}
+    if not list_id:
+        return {"ok": False, "error": "缺少 list_id"}
+
+    from app.sync.graph_client import GraphClient, GraphError
+
+    payload: dict = {"title": title[:255]}
+    due = str(body.get("due_date") or "").strip()  # YYYY-MM-DD（To Do 归一化为纯日期）
+    if due:
+        payload["dueDateTime"] = {"dateTime": f"{due}T12:00:00",
+                                  "timeZone": "China Standard Time"}
+    try:
+        t = GraphClient(get_settings()).create_task(list_id, payload)
+    except GraphError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "id": t.get("id")}

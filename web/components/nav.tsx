@@ -9,6 +9,7 @@ import { GlassGlow } from "@/components/glass-glow";
 
 const LINKS = [
   { href: "/", label: "仪表盘" },
+  { href: "/center", label: "任务中心" },
   { href: "/courses", label: "课程" },
   { href: "/tasks", label: "任务" },
   { href: "/focus", label: "专注" },
