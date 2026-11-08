@@ -47,6 +47,13 @@ class SourceTask(Base):
     raw_json: Mapped[str] = mapped_column(Text, default="{}")
     content_hash: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(24), default="discovered")
+    # 重复任务（学微软 To Do）：daily/weekly/monthly/yearly；空 = 不重复。
+    # 刻意放独立列而非 raw_json——不进 content_hash，改周期不触发 To Do 内容重推。
+    recurrence: Mapped[str] = mapped_column(String(16), default="")
+    # 自定义提醒（截止前 N 分钟，JSON 数组字符串）；空 = 用全局 REMINDER_STAGES。
+    reminder_minutes: Mapped[str] = mapped_column(Text, default="")
+    # AI 学习计划（FR-6）：{steps:[{title,note,date}], generated_at, model}
+    plan_json: Mapped[str] = mapped_column(Text, default="")
     first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

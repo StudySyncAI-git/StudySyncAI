@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from logging import getLogger
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,11 +11,13 @@ from app.api.routes import router
 from app.core.config import get_settings
 from app.core.instance import InstanceLock
 from app.core.logging import setup_logging
-from app.db import make_engine
+from app.db import ensure_columns, make_engine
 from app.models import Base
 from app.scheduler import start_scheduler
 
 import app.knowledge.models  # noqa: F401  确保知识库表随 create_all 建表
+
+log = getLogger("app.main")
 
 
 @asynccontextmanager
@@ -24,7 +27,11 @@ async def lifespan(_: FastAPI):
     lock = InstanceLock(s.data_dir / "studysync.lock")
     if not lock.acquire():
         raise RuntimeError("StudySync AI 已在运行（单实例锁被占用）")
-    Base.metadata.create_all(make_engine())  # 开发期兜底；正式迁移走 alembic
+    _eng = make_engine()
+    Base.metadata.create_all(_eng)  # 开发期兜底；正式迁移走 alembic
+    added = ensure_columns(_eng)    # 旧库补新列（recurrence/reminder_minutes 等）
+    if added:
+        log.info("轻量迁移：补了 %d 列", added)
     sched = start_scheduler()
     try:
         yield

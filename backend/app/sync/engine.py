@@ -137,7 +137,9 @@ class SyncEngine:
         # （同课程+同标题）。确定性规则：examlist（弱源，无课程信息）永远让位；
         # 两个同强源同标题 → 先到者胜（新来的让位，对应老师重发场景）。
         # V0.4 升级为模糊判重（时间窗重叠度）。
-        if task.item_type in ("homework", "exam", "quiz"):
+        # 手动任务豁免：用户自建（含重复任务的下一轮）同名同课程是合法的
+        # 不同实例，不做跨源去重。
+        if task.provider != "manual" and task.item_type in ("homework", "exam", "quiz"):
             dup = self.db.execute(select(SourceTask).where(
                 SourceTask.course_id == course_row.id,
                 SourceTask.title == task.title,
@@ -383,10 +385,14 @@ class SyncEngine:
             except GraphError as e:
                 return SyncResult("error", st.id, str(e))
         st.status = "synced"
-        # 清除已触发的提醒标记，恢复后可再次提醒
+        # 清除已触发的提醒标记，恢复后可再次提醒；
+        # 同时清重复任务的轮次 marker——撤销完成后再次完成会重新生成下一轮
         for row in self.db.scalars(select(UserSetting).where(
                 UserSetting.key.like(f"rm:{st.id}:%"))).all():
             self.db.delete(row)
+        rc = self.db.get(UserSetting, f"rc:{st.id}")
+        if rc is not None:
+            self.db.delete(rc)
         self.db.commit()
         log.info("reopened: %s（回到进行中）", st.title)
         return SyncResult("updated", st.id, "已恢复为进行中")

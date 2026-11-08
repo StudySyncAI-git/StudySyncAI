@@ -8,8 +8,13 @@ import { AddTaskButton } from "@/components/add-task";
 interface Task {
   id: number; title: string; item_type: string; status: string;
   course: string; due_at: string | null; url: string | null;
+  recurrence?: string;
   remote_status: string | null;
 }
+
+const RECURRENCE_LABEL: Record<string, string> = {
+  daily: "每天", weekly: "每周", monthly: "每月", yearly: "每年",
+};
 
 /* 默认落在「待办」= 已同步在册的任务，不再把全部 106 条（含已阅通知、
    已结束、去重合并）一次性倒出来。「全部」仍可查看完整历史。 */
@@ -141,6 +146,12 @@ export default function Tasks() {
                 </div>
                 <span className="tabular hidden w-48 text-right text-xs text-[var(--ink-dim)] md:block">
                   {t.item_type === "notice" ? "—" : fmtDue(t.due_at)}
+                  {t.recurrence && RECURRENCE_LABEL[t.recurrence] && (
+                    <span title="重复任务：完成后自动生成下一轮"
+                      className="ml-1.5 rounded-full bg-[var(--accent)]/18 px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
+                      🔁{RECURRENCE_LABEL[t.recurrence]}
+                    </span>
+                  )}
                 </span>
                 <StatusPill status={t.status} />
                 {/* 操作常驻：触屏没有 hover，之前的 opacity-0 会让「同步/忽略」完全不可达 */}

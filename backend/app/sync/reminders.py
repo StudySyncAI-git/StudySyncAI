@@ -12,6 +12,7 @@ StudySync 主程序关闭不影响已注册的提醒——由操作系统保证�
 """
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -36,6 +37,40 @@ REMINDER_STAGES: list[tuple[str, timedelta]] = [
     ("15m", timedelta(minutes=15)),
 ]
 _STAGE_LABEL = {"3h": "3 小时", "2h": "2 小时", "1h": "1 小时", "15m": "15 分钟"}
+
+
+def stage_label(stage: str) -> str:
+    """档位名 → 中文标签（覆盖全局档与自定义分钟档「180m」）。"""
+    if stage in _STAGE_LABEL:
+        return _STAGE_LABEL[stage]
+    if stage.endswith("m"):
+        try:
+            m = int(stage[:-1])
+        except ValueError:
+            return stage
+        if m >= 60 and m % 60 == 0:
+            return f"{m // 60} 小时"
+        return f"{m} 分钟"
+    return stage
+
+
+def stages_for(st: SourceTask) -> list[tuple[str, timedelta]]:
+    """任务的提醒档位：reminder_minutes 列（JSON 分钟数组）优先，空则全局档。
+
+    自定义档位名 = 「{分钟}m」（如 45m / 180m），schtasks 任务名安全且与
+    全局档（3h/15m…）不冲突。
+    """
+    raw = (st.reminder_minutes or "").strip()
+    if raw:
+        try:
+            import json
+            minutes = sorted({int(m) for m in json.loads(raw) if 0 < int(m) <= 43200},
+                             reverse=True)
+            if minutes:
+                return [(f"{m}m", timedelta(minutes=m)) for m in minutes]
+        except (ValueError, TypeError, json.JSONDecodeError):
+            pass  # 坏数据 → 退回全局档
+    return list(REMINDER_STAGES)
 
 
 # ---------------- 声音与通知 ----------------
@@ -82,7 +117,7 @@ def fire_notification(task_id: int, stage: str) -> None:
     """由系统计划任务触发：查库取任务信息 → 声音 + Toast。"""
     from app.db import make_session
 
-    label = _STAGE_LABEL.get(stage, stage)
+    label = stage_label(stage)
     try:
         db = make_session()
         st = db.get(SourceTask, task_id)
@@ -119,11 +154,12 @@ def _schtasks(*args: str) -> bool:
     return r.returncode == 0
 
 
-def register_jobs(task_id: int, due_utc: datetime) -> int:
-    """为任务注册 4 个到点计划任务（只注册未来时刻）。返回注册数。"""
+def register_jobs(task_id: int, due_utc: datetime,
+                  stages: list[tuple[str, timedelta]] | None = None) -> int:
+    """为任务注册到点计划任务（只注册未来时刻）。返回注册数。"""
     due_local = due_utc.astimezone()  # 转本机时区（schtask 用本地时间）
     n = 0
-    for stage, delta in REMINDER_STAGES:
+    for stage, delta in stages or REMINDER_STAGES:
         fire_at = due_local - delta
         if fire_at <= datetime.now().astimezone() + timedelta(minutes=1):
             continue  # 已过时刻不注册
@@ -136,9 +172,21 @@ def register_jobs(task_id: int, due_utc: datetime) -> int:
     return n
 
 
-def clear_jobs(task_id: int) -> None:
-    for stage, _ in REMINDER_STAGES:
+def clear_jobs(task_id: int,
+               stages: list[tuple[str, timedelta]] | None = None) -> None:
+    """注销任务的提醒计划任务；stages 给定时精确删（自定义档位名不定）。"""
+    for stage, _ in stages or REMINDER_STAGES:
         _schtasks("/Delete", "/F", "/TN", _job_name(task_id, stage))
+
+
+def _clear_recorded_jobs(task_id: int, marker_value: str) -> None:
+    """按 rj:{id} marker 里记录的档位名精确注销（档位随任务自定义而变）。"""
+    try:
+        names = json.loads(marker_value or "{}").get("stages") or []
+    except json.JSONDecodeError:
+        names = []
+    for name in names:
+        _schtasks("/Delete", "/F", "/TN", _job_name(task_id, str(name)))
 
 
 # ---------------- 巡检（调度器每 60s 调用）----------------
@@ -168,14 +216,16 @@ def check_reminders(db: Session, sound: bool = True,  # noqa: ARG001 兼容旧�
             continue
         if due <= datetime.now(timezone.utc):
             continue  # 已截止的无需提醒
+        stages = stages_for(st)
+        sig = json.dumps({"due": str(due_raw),
+                          "stages": [s for s, _ in stages]}, ensure_ascii=False)
         key = f"rj:{st.id}"
         reg = db.get(UserSetting, key)
-        recorded_due = reg.value if reg else None
-        if recorded_due != str(due_raw):  # 新任务或截止时间变更 → （重）注册
+        if (reg.value if reg else None) != sig:  # 新任务/截止或档位变更 →（重）注册
             if reg is not None:
-                clear_jobs(st.id)
-            n = register_jobs(st.id, due)
-            db.merge(UserSetting(key=key, value=str(due_raw)))
+                _clear_recorded_jobs(st.id, reg.value)
+            n = register_jobs(st.id, due, stages)
+            db.merge(UserSetting(key=key, value=sig))
             db.commit()
             if n:
                 stats["registered"] += 1
@@ -185,7 +235,8 @@ def check_reminders(db: Session, sound: bool = True,  # noqa: ARG001 兼容旧�
             UserSetting.key.like("rj:%"))).all():
         tid = int(reg.key.split(":")[1])
         if tid not in active_ids:
-            clear_jobs(tid)
+            _clear_recorded_jobs(tid, reg.value)
+            clear_jobs(tid)  # 防御：全局档位名再扫一遍（坏 marker 时兜底）
             db.delete(reg)
             stats["cleared"] += 1
     if stats["cleared"]:

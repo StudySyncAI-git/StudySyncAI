@@ -39,6 +39,16 @@ def poll_job(push_to_todo: bool = True) -> dict | None:
     if stats.get("ok"):
         _last_ok = time.time()
     log.info("轮询完成：%s", stats)
+    # AI 学习计划自动触发（FR-6.2）：考试距开考 ≥3 天且无计划
+    try:
+        from app.sync.graph_client import GraphClient
+        from app.sync.planner import auto_plan
+        g = GraphClient(s)
+        planned = auto_plan(make_session(), g if g.has_refresh_token() else None)
+        if planned:
+            log.info("AI 计划：自动生成 %d 份", planned)
+    except Exception:
+        log.exception("AI 计划自动触发异常（不中断轮询）")
     return stats
 
 
@@ -83,17 +93,27 @@ def reconcile_job(mode: str = "delta") -> dict | None:
 
 
 def reminder_job() -> dict | None:
-    """本地提醒巡检（多档倒计时 Toast + 提示音）。"""
+    """本地提醒巡检（多档倒计时 Toast + 提示音）+ 重复任务下一轮巡检。"""
+    from app.sync.recurrence import sweep
     from app.sync.reminders import check_reminders
 
     s = get_settings()
     if not getattr(s, "reminder_enabled", True):
         return None
     try:
-        stats = check_reminders(make_session(),
-                                sound=getattr(s, "reminder_sound", True))
+        db = make_session()
+        stats = check_reminders(db, sound=getattr(s, "reminder_sound", True))
         if stats.get("fired"):
             log.info("提醒：%s", stats)
+        # 重复任务：完成（含在 To Do 端勾掉，由对账发现）但尚未生成下一轮的 → 补生成
+        try:
+            from app.sync.graph_client import GraphClient
+            g = GraphClient(s)
+            spawned = sweep(db, g if g.has_refresh_token() else None)
+            if spawned:
+                log.info("重复任务：生成 %d 个下一轮", spawned)
+        except Exception:
+            log.exception("重复任务巡检异常（不中断提醒）")
         return stats
     except Exception:
         log.exception("提醒任务异常（不中断调度器）")

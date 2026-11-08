@@ -362,6 +362,7 @@ def list_tasks(status: str = "", item_type: str = "", course_id: int = 0,
             "status": t.status, "provider": t.provider,
             "course": (db.get(Course, t.course_id).name if t.course_id else ""),
             "due_at": data.get("due_at"), "url": data.get("url"),
+            "recurrence": t.recurrence or "",
             "remote_status": m.remote_status if m else None,
             "last_changed_at": str(t.last_changed_at) if t.last_changed_at else None,
         })
@@ -428,6 +429,22 @@ def task_custom(body: dict) -> dict:
             return {"error": "截止时间格式不对（示例 2026-11-20 18:00）"}
     item_type = body.get("item_type") or "homework"
     course_name = str(body.get("course_name") or "").strip() or "手动添加"
+    # 重复周期（学微软 To Do）：daily/weekly/monthly/yearly，空 = 不重复
+    recurrence = str(body.get("recurrence") or "").strip()
+    if recurrence and recurrence not in ("daily", "weekly", "monthly", "yearly"):
+        return {"error": "重复周期只支持 每天/每周/每月/每年"}
+    # 自定义提醒（截止前 N 分钟）：空/缺省 = 用全局档（3h/2h/1h/15m）；[] = 不提醒
+    reminder_minutes = ""
+    if body.get("reminder_times") is not None:
+        try:
+            mlist = sorted({int(m) for m in body["reminder_times"]}, reverse=True)
+        except (ValueError, TypeError):
+            return {"error": "提醒时间必须是分钟数（如 30）"}
+        if len(mlist) > 8:
+            return {"error": "提醒时间最多 8 个"}
+        if any(m < 1 or m > 43200 for m in mlist):
+            return {"error": "提醒时间需在 1 分钟 ~ 30 天之间"}
+        reminder_minutes = json.dumps(mlist)
     course_c = CanonicalCourse(provider="manual", provider_course_id=f"_nc:{course_name}",
                                clazz_id="", name=course_name)
     task = CanonicalTask(
@@ -438,7 +455,120 @@ def task_custom(body: dict) -> dict:
         url=str(body.get("task_url") or "").strip() or None,
         raw_payload={"source": "manual"})
     r = engine.push(course_c, task)
+    new_st = db.get(SourceTask, r.source_task_id) if r.source_task_id else None
+    if new_st is not None and (recurrence or reminder_minutes):
+        new_st.recurrence = recurrence
+        new_st.reminder_minutes = reminder_minutes
+        db.commit()
     return {"action": r.action, "detail": r.detail, "title": task.title}
+
+
+@router.get("/plan/courses")
+def plan_courses() -> dict:
+    """课程模式数据：全部课程 + 知识库资料数 + 各自计划概况。"""
+    from app.knowledge.models import KbDocument
+    from app.sync.planner import course_plan_of
+
+    db = make_session()
+    from sqlalchemy import func as _f
+
+    out = []
+    for c in db.scalars(select(Course).order_by(Course.name)).all():
+        n_docs = db.scalar(select(_f.count()).select_from(KbDocument).where(
+            KbDocument.course_id == c.id,
+            KbDocument.status == "indexed")) or 0
+        plan = course_plan_of(db, c.id)
+        out.append({"id": c.id, "name": c.name, "teacher": c.teacher,
+                    "materials": n_docs, "has_plan": plan is not None,
+                    "plan": plan})
+    out.sort(key=lambda x: (not x["has_plan"], -(x["materials"] or 0)))
+    return {"items": out}
+
+
+@router.post("/plan/course/{course_id}")
+def plan_course(course_id: int, body: dict | None = None) -> dict:
+    """课程模式：生成/重新生成整门课的复习计划（基于知识库资料，FR-7.4）。"""
+    from app.sync.graph_client import GraphClient
+    from app.sync.planner import generate_course_plan
+
+    s = get_settings()
+    db = make_session()
+    end_date = str((body or {}).get("end_date") or "").strip() or None
+    try:
+        g = GraphClient(s)
+        r = generate_course_plan(db, course_id, end_date,
+                                 g if g.has_refresh_token() else None)
+    except RuntimeError as e:
+        return {"error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"生成失败：{e}"}
+    return r
+
+
+@router.post("/sync/retry-failed")
+def sync_retry_failed() -> dict:
+    """立即重试全部到期的失败记录（不等 60s 调度）。"""
+    from app.sync.engine import SyncEngine
+    from app.sync.graph_client import GraphClient
+
+    s = get_settings()
+    g = GraphClient(s)
+    if not g.has_refresh_token():
+        return {"error": "Microsoft 未授权（先到「登录」完成授权）"}
+    return SyncEngine(make_session(), g, s.todo_list_name).retry_failed()
+
+
+@router.get("/plan/tasks")
+def plan_tasks() -> dict:
+    """AI 计划页数据：可做计划的任务（有截止且未完成）+ 各自计划概况。"""
+    from app.sync.planner import plan_of
+
+    db = make_session()
+    rows = db.scalars(select(SourceTask).where(
+        SourceTask.item_type.in_(["homework", "exam", "quiz", "important_notice"]),
+        SourceTask.status.in_(["synced", "queued", "recorded", "manual_required"]),
+        ).order_by(SourceTask.last_seen_at.desc()).limit(200)).all()
+    out = []
+    for t in rows:
+        try:
+            data = json.loads(t.raw_json or "{}")
+        except json.JSONDecodeError:
+            data = {}
+        plan = plan_of(t)
+        out.append({
+            "id": t.id, "title": t.title, "item_type": t.item_type,
+            "status": t.status,
+            "course": (db.get(Course, t.course_id).name if t.course_id else ""),
+            "due_at": data.get("due_at"),
+            "has_plan": plan is not None,
+            "plan": plan,
+        })
+    # 有截止的在前，按截止升序；无截止沉底
+    out.sort(key=lambda x: (x["due_at"] is None, x["due_at"] or ""))
+    return {"items": out}
+
+
+@router.post("/tasks/{st_id}/plan")
+def task_plan(st_id: int) -> dict:
+    """生成/重新生成 AI 学习计划（重新生成覆盖旧计划，前端负责确认）。"""
+    from app.sync.graph_client import GraphClient
+    from app.sync.planner import generate_plan
+
+    s = get_settings()
+    db = make_session()
+    st = db.get(SourceTask, st_id)
+    if st is None:
+        return {"error": "not_found"}
+    if st.status in ("submitted", "ended", "withdrawn", "ignored"):
+        return {"error": "任务已完成或已结束，无需计划"}
+    try:
+        g = GraphClient(s)
+        r = generate_plan(db, st, g if g.has_refresh_token() else None)
+    except RuntimeError as e:
+        return {"error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"生成失败：{e}"}
+    return r
 
 
 @router.post("/tasks/{st_id}/ignore")
@@ -464,8 +594,15 @@ def task_complete(st_id: int) -> dict:
         st.status = "submitted"
         db.commit()
         return {"action": "skipped", "detail": "已标记提交（无待办）"}
-    r = SyncEngine(db, GraphClient(s), s.todo_list_name).mark_submitted(st)
-    return {"action": r.action, "detail": r.detail}
+    g = GraphClient(s)
+    r = SyncEngine(db, g, s.todo_list_name).mark_submitted(st)
+    detail = r.detail
+    # 重复任务：完成即时生成下一轮（不等 60s 巡检，学 To Do 的即时反馈）
+    if r.action != "error" and st.recurrence:
+        from app.sync.recurrence import RECURRENCE_LABEL, spawn_for_task
+        if spawn_for_task(db, st, g) is not None:
+            detail += f"（已生成下一轮 · {RECURRENCE_LABEL.get(st.recurrence, '')}）"
+    return {"action": r.action, "detail": detail}
 
 
 @router.post("/tasks/{st_id}/reopen")

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { api, post } from "@/lib/api";
 import { Btn, Section } from "@/components/ui";
 
 interface Rec {
@@ -17,11 +17,22 @@ const ACTION_LABEL: Record<string, string> = {
 export default function Sync() {
   const [d, setD] = useState<Data | null>(null);
   const [tab, setTab] = useState("");
+  const [retrying, setRetrying] = useState(false);
 
   const load = useCallback(() => {
     api<Data>(`/sync/records${tab ? `?status=${tab}` : ""}`).then(setD).catch(() => {});
   }, [tab]);
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+
+  /* 立即重试到期的失败记录（不等 60s 调度） */
+  const retry = async () => {
+    setRetrying(true);
+    const r = await post<{ retried?: number; error?: string }>("/sync/retry-failed", {})
+      .catch((e: Error) => ({ error: e.message }));
+    setRetrying(false);
+    if (r.error) alert(r.error);
+    load();
+  };
 
   const tabs = [
     ["", "全部"], ["success", "成功"], ["failed", "失败"], ["resolved", "已恢复"],
@@ -40,6 +51,11 @@ export default function Sync() {
           </button>
         ))}
         <Btn onClick={load}>刷新</Btn>
+        {!!d?.counts?.failed && (
+          <Btn tone="primary" onClick={retry} disabled={retrying}>
+            {retrying ? "重试中…" : `重试失败 (${d.counts.failed})`}
+          </Btn>
+        )}
       </div>
 
       <Section
@@ -49,11 +65,17 @@ export default function Sync() {
           {d?.records.length ? d.records.map((r) => (
             <div key={r.id} className="flex items-center gap-3 rounded-xl px-4 py-2.5 text-xs">
               <span className="tabular w-36 text-[var(--ink-dim)]">{r.created_at.slice(5, 19)}</span>
-              <span className="w-12" style={{
-                color: r.status === "success" ? "var(--accent)"
-                  : r.status === "failed" ? "var(--c-exam)" : "var(--c-quiz)" }}>
+              <button type="button" title="在任务页查看这条任务"
+                onClick={() => {
+                  window.location.href =
+                    `/tasks/?q=${encodeURIComponent(r.task_title.slice(0, 15))}`;
+                }}
+                className="w-12 shrink-0 cursor-pointer rounded-md px-1 py-0.5 transition-colors hover:bg-white/8"
+                style={{
+                  color: r.status === "success" ? "var(--accent)"
+                    : r.status === "failed" ? "var(--c-exam)" : "var(--c-quiz)" }}>
                 {ACTION_LABEL[r.action] ?? r.action}
-              </span>
+              </button>
               <span className="min-w-0 flex-1 truncate">{r.task_title}</span>
               {r.attempt > 1 && <span className="text-[var(--ink-dim)]">第{r.attempt}次</span>}
               {r.next_retry_at && (

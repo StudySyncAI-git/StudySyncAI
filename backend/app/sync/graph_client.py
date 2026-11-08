@@ -177,6 +177,24 @@ class GraphClient:
     def delete_task(self, list_id: str, task_id: str) -> None:
         self._g("DELETE", f"/me/todo/lists/{list_id}/tasks/{task_id}")
 
+    # ---------------- 清单项（AI 学习计划 FR-6 用）----------------
+
+    def list_checklist_items(self, list_id: str, task_id: str) -> list[dict[str, Any]]:
+        return self._g(
+            "GET", f"/me/todo/lists/{list_id}/tasks/{task_id}/checklistItems"
+        ).json().get("value", [])
+
+    def add_checklist_item(self, list_id: str, task_id: str,
+                           display_name: str) -> dict[str, Any]:
+        r = self._g("POST", f"/me/todo/lists/{list_id}/tasks/{task_id}/checklistItems",
+                    {"displayName": display_name[:255]})
+        return r.json()
+
+    def delete_checklist_item(self, list_id: str, task_id: str,
+                              item_id: str) -> None:
+        self._g("DELETE",
+                f"/me/todo/lists/{list_id}/tasks/{task_id}/checklistItems/{item_id}")
+
     def list_tasks(self, list_id: str) -> list[dict[str, Any]]:
         return self._g("GET", f"/me/todo/lists/{list_id}/tasks").json().get("value", [])
 

@@ -297,7 +297,9 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                 log.info("[过期] %s → %s", st.title, r5.detail)
 
         # 跨课程重复清理：伪课程（_nc:）与真课程同名任务并存时，处理伪课程侧
-        # （无论真课程行是 synced 还是已 submitted/ended），避免 To Do 重复或残留
+        # （无论真课程行是 synced 还是已 submitted/ended），避免 To Do 重复或残留。
+        # 只认「真课程侧已有同名」——伪课程之间同名不动：手动重复任务（recurrence）
+        # 的每一轮实例就是同名不同实例，不能互杀。
         rows = db.scalars(select(SourceTask).where(
             SourceTask.status.in_(["synced", "recorded", "submitted", "ended"]),
             SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all()
@@ -306,17 +308,17 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
             c = db.get(Course, s.course_id)
             return bool(c) and not c.provider_course_id.startswith("_")
 
-        seen: set[tuple] = set()
+        seen_real: set[tuple] = set()
         for st in sorted(rows, key=lambda s: 0 if _is_real(s) else 1):
             key = (st.item_type, _norm_title(st.title))
-            if key in seen and not _is_real(st) and st.status in ("synced", "recorded"):
+            if _is_real(st):
+                seen_real.add(key)
+            elif key in seen_real and st.status in ("synced", "recorded"):
                 engine.close_ended(st)          # 完成其 To Do 待办
                 st.status = "superseded"        # 让位真课程行
                 db.commit()
                 stats["dup_closed"] = stats.get("dup_closed", 0) + 1
                 log.info("[跨课程去重] %s（伪课程侧完成）", st.title)
-            else:
-                seen.add(key)
         stats["ok"] = True
     except LoginExpiredError:
         stats["error"] = "login_expired"
