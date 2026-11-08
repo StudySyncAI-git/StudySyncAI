@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, post, put } from "@/lib/api";
 import { Btn, Section } from "@/components/ui";
+import { fmtClock, themeApi, THEME_EVENT, type ThemeId, type ThemeMode } from "@/lib/theme";
 
 interface SettingsResp {
   settings: Record<string, string | number | boolean>;
@@ -27,6 +28,16 @@ const FIELDS: { key: string; label: string; hint: string; type?: string;
   { key: "todo_list_name", label: "To Do 列表", hint: "留空 = 系统「任务」列表" },
 ];
 
+interface ThemeSnapshot {
+  mode: ThemeMode;
+  theme: ThemeId;
+  label: string;
+  sunrise: string;
+  sunset: string;
+  next: string;
+  geo: { lat: number; lon: number; label: string };
+}
+
 export default function Settings() {
   const [data, setData] = useState<SettingsResp | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
@@ -35,6 +46,9 @@ export default function Settings() {
     base_url: "https://aihubmix.com/v1", model: "gpt-4o-mini", api_key: "",
     key_set: false, enabled: false, busy: false, ok: false, msg: "",
   });
+  const [theme, setTheme] = useState<ThemeSnapshot | null>(null);
+  const [geoForm, setGeoForm] = useState({ lat: "", lon: "" });
+  const [themeMsg, setThemeMsg] = useState("");
 
   useEffect(() => {
     api<SettingsResp>("/settings").then((d) => {
@@ -47,6 +61,36 @@ export default function Settings() {
       setAi((prev) => ({ ...prev, base_url: s.base_url, model: s.model,
         key_set: s.key_set, enabled: s.enabled }));
     }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const refresh = () => {
+      const t = themeApi();
+      if (!t) return;
+      const s = t.sunTimes();
+      const mode = t.getMode();
+      setTheme({
+        mode,
+        theme: t.resolve(),
+        label: t.MODE_LABEL[mode],
+        sunrise: fmtClock(s.sunrise),
+        sunset: fmtClock(s.sunset),
+        next: fmtClock(t.nextSwitch()),
+        geo: t.getGeo(),
+      });
+    };
+    const initial = themeApi();
+    if (initial) {
+      const g = initial.getGeo();
+      setGeoForm({ lat: String(g.lat), lon: String(g.lon) });
+    }
+    refresh();
+    window.addEventListener(THEME_EVENT, refresh);
+    const timer = setInterval(refresh, 60000);
+    return () => {
+      window.removeEventListener(THEME_EVENT, refresh);
+      clearInterval(timer);
+    };
   }, []);
 
   const saveAi = async () => {
@@ -93,9 +137,85 @@ export default function Settings() {
     setData(r);
   };
 
+  const saveGeo = () => {
+    const t = themeApi();
+    if (!t) return;
+    const lat = Number(geoForm.lat);
+    const lon = Number(geoForm.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)
+      || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+      setThemeMsg("纬度需在 -90~90、经度需在 -180~180 之间");
+      return;
+    }
+    t.setGeo(lat, lon, "自定义位置");
+    setThemeMsg(`已按 ${lat.toFixed(3)}, ${lon.toFixed(3)} 重算日出日落`);
+  };
+
+  const locate = () => {
+    if (!navigator.geolocation) {
+      setThemeMsg("此浏览器不支持定位——可手动填写经纬度");
+      return;
+    }
+    setThemeMsg("正在获取位置…");
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        const lat = p.coords.latitude;
+        const lon = p.coords.longitude;
+        themeApi()?.setGeo(lat, lon, "本机位置");
+        setGeoForm({ lat: lat.toFixed(4), lon: lon.toFixed(4) });
+        setThemeMsg("已按本机位置重算");
+      },
+      () => setThemeMsg("定位未授权或失败——可手动填写经纬度"),
+      { timeout: 10000 },
+    );
+  };
+
   return (
     <div>
       <h1 className="mb-6 text-xl font-semibold">设置</h1>
+
+      <Section title="自动主题（仅保存在本机浏览器）">
+        <div className="glass-panel flex flex-col gap-4 rounded-2xl p-6">
+          <div className="text-xs leading-relaxed">
+            {theme ? (
+              <>
+                <div>
+                  当前：<span className="text-[var(--accent)]">{theme.label}</span>
+                  {" · "}生效：{theme.theme === "light" ? "麦金晴昼（白天）" : "樱粉夜色（夜间）"}
+                </div>
+                <div className="mt-1 text-[var(--ink-dim)]">
+                  今日日出 {theme.sunrise} · 日落 {theme.sunset}（{theme.geo.label}）
+                  {theme.mode === "auto" && ` · 下次切换 ${theme.next}`}
+                </div>
+              </>
+            ) : "读取主题状态…"}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-dim)]">纬度（-90 ~ 90）</label>
+              <input type="number" step="0.0001" value={geoForm.lat}
+                onChange={(e) => setGeoForm({ ...geoForm, lat: e.target.value })}
+                className="w-full rounded-lg bg-white/8 px-3 py-2 text-sm outline-none focus:bg-white/12" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-dim)]">经度（-180 ~ 180）</label>
+              <input type="number" step="0.0001" value={geoForm.lon}
+                onChange={(e) => setGeoForm({ ...geoForm, lon: e.target.value })}
+                className="w-full rounded-lg bg-white/8 px-3 py-2 text-sm outline-none focus:bg-white/12" />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Btn tone="primary" onClick={saveGeo}>保存位置</Btn>
+            <Btn onClick={locate}>使用本机位置</Btn>
+            {themeMsg && <span className="text-xs text-[var(--accent)]">{themeMsg}</span>}
+          </div>
+          <p className="text-[11px] leading-relaxed text-[var(--ink-dim)]">
+            日出/日落由本地天文算法按当前日期计算（不联网），默认坐标为北京。
+            主题偏好与位置只存在这台设备的浏览器里；想临时固定主题，用左侧的「夜色 / 晴昼」按钮，
+            点「自动」即可恢复按日落切换。
+          </p>
+        </div>
+      </Section>
 
       <Section title="运行规则">
         <div className="glass-panel grid gap-x-8 gap-y-4 rounded-2xl p-6 sm:grid-cols-2">

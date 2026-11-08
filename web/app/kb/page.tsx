@@ -1,17 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, post } from "@/lib/api";
-import { Btn, Section, TypeBadge } from "@/components/ui";
+import { Btn, Section } from "@/components/ui";
 
 interface KbCourse {
   id: number; name: string; teacher: string;
   documents: number; chunks: number;
 }
 interface Mat { name: string; type: string; data_id: number }
+interface IngestResult {
+  course_id: number; course_name: string; total: number; done: number;
+  failed: number; folders: number; error: string; message: string;
+  finished_at: number;
+}
 interface IngestStatus {
   running: boolean; course_id: number; total: number; done: number;
   failed: number; current: string; finished_at: number;
+  last_result?: IngestResult | null;
 }
 interface Citation {
   doc_name: string; page: number; text: string; score: number;
@@ -24,36 +30,71 @@ export default function KnowledgeBase() {
   const [selected, setSelected] = useState<number | null>(null);
   const [materials, setMaterials] = useState<Mat[]>([]);
   const [matLoading, setMatLoading] = useState(false);
+  const [matError, setMatError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [busyBtn, setBusyBtn] = useState<number | null>(null);
   const [question, setQuestion] = useState("");
   const [chat, setChat] = useState<QaTurn[]>([]);
   const [asking, setAsking] = useState(false);
   const [scope, setScope] = useState<number | null>(null);  // 提问范围（null=全部）
+  const lastFinishedRef = useRef(0);
 
   const load = useCallback(() => {
     api<KbCourse[]>("/kb/courses").then(setCourses).catch(() => {});
     api<IngestStatus>("/kb/status").then(setStatus).catch(() => {});
   }, []);
+
   useEffect(() => {
     load();
     const t = setInterval(() => {
       api<IngestStatus>("/kb/status").then(setStatus).catch(() => {});
-    }, status?.running ? 3000 : 15000);
+    }, status?.running ? 2000 : 15000);
     return () => clearInterval(t);
   }, [load, status?.running]);
+
+  // 入库结束时给出明确结果反馈（而不是无声无息）
+  useEffect(() => {
+    const lr = status?.last_result;
+    if (!lr || lr.finished_at === lastFinishedRef.current) return;
+    lastFinishedRef.current = lr.finished_at;
+    if (status?.running) return;
+    if (lr.error) {
+      setFeedback(`✗ ${lr.course_name}：${lr.error}`);
+    } else if (lr.total === 0) {
+      setFeedback(`⚠ ${lr.course_name}：${lr.message || "没有找到可导入的文件"}`);
+    } else {
+      setFeedback(`✓ ${lr.course_name}：${lr.done} 个成功`
+        + (lr.failed ? ` / ${lr.failed} 个失败` : "")
+        + `（共 ${lr.total} 个文件${lr.folders ? `，扫描了 ${lr.folders} 个文件夹` : ""}）`);
+    }
+  }, [status?.last_result, status?.running]);
 
   const showMaterials = async (cid: number) => {
     setSelected(cid);
     setMaterials([]);
+    setMatError("");
     setMatLoading(true);
-    api<{ course: string; items: Mat[] }>(`/kb/materials/${cid}`)
-      .then((d) => setMaterials(d.items || []))
-      .catch(() => setMaterials([]))
+    api<{ course: string; items: Mat[] } | { error: string }>(`/kb/materials/${cid}`)
+      .then((d) => {
+        if ("error" in d) { setMatError(d.error); setMaterials([]); }
+        else setMaterials(d.items || []);
+      })
+      .catch((e: Error) => { setMatError(e.message); setMaterials([]); })
       .finally(() => setMatLoading(false));
   };
 
   const ingest = async (cid: number) => {
-    await post(`/kb/ingest/${cid}`).catch(() => {});
-    load();
+    setBusyBtn(cid);
+    try {
+      const r = await post<{ started: boolean; reason?: string }>(`/kb/ingest/${cid}`);
+      if (!r.started) setFeedback(r.reason || "未能启动导入");
+      else setFeedback("已开始：正在读取资料清单（含文件夹下钻）…");
+    } catch (e) {
+      setFeedback(`启动失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setBusyBtn(null);
+    }
+    api<IngestStatus>("/kb/status").then(setStatus).catch(() => {});
   };
 
   const ask = async () => {
@@ -70,17 +111,33 @@ export default function KnowledgeBase() {
     setAsking(false);
   };
 
+  const lr = status?.last_result;
+
   return (
     <div>
       <h1 className="mb-2 text-xl font-semibold">知识库</h1>
       <p className="mb-6 text-xs text-[var(--ink-dim)]">
-        把课程资料（PDF/Word/PPT）喂给 AI——之后可以随时提问，回答带出处，资料里没有就直说。文件只存本机。
+        把课程资料（PDF/Word/PPT）喂给 AI——之后可以随时提问，回答带出处，资料里没有就直说。
+        文件只存本机。导入会自动下钻资料库里的文件夹。
       </p>
 
       <Section title="课程资料">
         {status?.running && (
           <div className="mb-3 rounded-xl bg-[var(--accent)]/12 px-4 py-2.5 text-xs text-[var(--accent)]">
-            入库中（{status.done + status.failed}/{status.total}）：{status.current.slice(0, 40)}
+            入库中（{status.done + status.failed}/{status.total}）：{status.current.slice(0, 50)}
+          </div>
+        )}
+        {!status?.running && feedback && (
+          <div className={`mb-3 rounded-xl px-4 py-2.5 text-xs ${
+            feedback.startsWith("✓") ? "bg-[var(--accent)]/12 text-[var(--accent)]"
+              : feedback.startsWith("✗") ? "bg-[var(--c-exam)]/12 text-[var(--c-exam)]"
+                : "bg-white/8 text-[var(--ink)]"}`}>
+            {feedback}
+          </div>
+        )}
+        {courses.length === 0 && (
+          <div className="glass-panel rounded-2xl px-4 py-8 text-center text-sm text-[var(--ink-dim)]">
+            课程加载中……若长时间空白，请确认本地服务已启动
           </div>
         )}
         <div className="glass-panel rounded-2xl px-2 py-1">
@@ -95,12 +152,14 @@ export default function KnowledgeBase() {
                   {c.chunks > 0 && ` · ${c.documents} 个文件 / ${c.chunks} 个知识块`}
                 </div>
               </div>
-              {selected === c.id && materials.length > 0 && (
+              {selected === c.id && !matLoading && !matError && materials.length > 0 && (
                 <span className="text-xs text-[var(--ink-dim)]">{materials.length} 个资料</span>
               )}
               <Btn tone="primary" onClick={() => ingest(c.id)}
-                disabled={!!status?.running && status.course_id === c.id}>
-                {c.chunks > 0 ? "更新" : "导入"}
+                disabled={!!status?.running || busyBtn === c.id}>
+                {status?.running && status.course_id === c.id ? "入库中…"
+                  : busyBtn === c.id ? "启动中…"
+                    : c.chunks > 0 ? "更新" : "导入"}
               </Btn>
             </div>
           ))}
@@ -109,13 +168,21 @@ export default function KnowledgeBase() {
           <div className="glass-panel mt-2 rounded-2xl px-2 py-1">
             {matLoading ? (
               <div className="px-4 py-4 text-xs text-[var(--ink-dim)]">资料清单加载中…</div>
+            ) : matError ? (
+              <div className="px-4 py-4 text-xs text-[var(--c-exam)]">
+                读取资料清单失败：{matError.slice(0, 120)}
+              </div>
             ) : materials.length ? materials.map((m) => (
               <div key={m.data_id} className="flex items-center gap-2 px-4 py-2 text-xs">
-                <span className="w-12 text-[var(--ink-dim)]">{m.type}</span>
+                <span className="w-14 text-[var(--ink-dim)]">
+                  {m.type === "afolder" ? "📁 文件夹" : m.type}
+                </span>
                 <span className="min-w-0 flex-1 truncate">{m.name}</span>
               </div>
             )) : (
-              <div className="px-4 py-4 text-xs text-[var(--ink-dim)]">该课程顶层没有文件资料</div>
+              <div className="px-4 py-4 text-xs text-[var(--ink-dim)]">
+                这门课的资料库顶层没有条目（文件可能在文件夹里或章节中）
+              </div>
             )}
           </div>
         )}
@@ -172,6 +239,7 @@ export default function KnowledgeBase() {
         {chat.length === 0 && (
           <div className="px-2 py-8 text-center text-xs text-[var(--ink-dim)]">
             先在上方导入课程资料，然后就能提问了
+            {lr && lr.done > 0 && `（最近一次：${lr.course_name} ${lr.done} 个文件）`}
           </div>
         )}
       </Section>

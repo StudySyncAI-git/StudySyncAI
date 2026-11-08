@@ -234,13 +234,16 @@ def kb_courses() -> list[dict]:
 @router.get("/kb/materials/{course_id}")
 def kb_materials(course_id: int) -> dict:
     """课程资料清单（实时从学习通拉取）"""
-    from app.knowledge.provider import list_materials
+    from app.knowledge.provider import KbAccessError, list_materials
     from app.providers.chaoxing.client import ChaoxingHTTP
     db = make_session()
     course = db.get(Course, course_id)
     if course is None:
         return {"error": "课程不存在"}
-    items = list_materials(ChaoxingHTTP(min_interval=1.0), course)
+    try:
+        items = list_materials(ChaoxingHTTP(min_interval=1.0), course)
+    except KbAccessError as e:
+        return {"error": str(e)}
     return {"course": course.name, "items": [
         {"name": m["name"], "type": m["type"], "data_id": m["data_id"]}
         for m in items]}
@@ -248,10 +251,13 @@ def kb_materials(course_id: int) -> dict:
 
 @router.post("/kb/ingest/{course_id}")
 def kb_ingest(course_id: int) -> dict:
-    """后台线程：下载 + 解析 + 入库（顶层文件，支持 pdf/docx/pptx/txt/md）"""
+    """后台线程：扫描（含文件夹下钻）→ 下载 → 解析 → 入库"""
     from app.knowledge.provider import ingest_course_async, ingest_status
     ok = ingest_course_async(course_id)
-    return {"started": ok, "status": ingest_status()}
+    st = ingest_status()
+    return {"started": ok,
+            "reason": "" if ok else "已有导入正在进行，请等它完成",
+            "status": st}
 
 
 @router.get("/kb/status")

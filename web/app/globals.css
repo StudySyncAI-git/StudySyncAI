@@ -165,12 +165,13 @@ body {
 .glass-lite:hover::after {
   opacity: 1;
 }
+/* 晴昼：麦金黄底上白色高光不可见 → 换成主题点缀色（鼠尾草蓝）的柔光 */
 html[data-theme="light"] .glass-panel::after,
 html[data-theme="light"] .glass-lite::after {
   background: radial-gradient(
     240px circle at var(--lg-mx, 50%) var(--lg-my, 50%),
-    rgba(255, 255, 255, 0.65),
-    rgba(255, 255, 255, 0) 62%
+    rgba(var(--accent-rgb), 0.34),
+    rgba(var(--accent-rgb), 0) 62%
   );
   mix-blend-mode: normal;
 }
