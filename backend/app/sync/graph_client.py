@@ -107,6 +107,9 @@ class GraphClient:
         rt = security.get_secret(security.K_MS_REFRESH)
         if not rt:
             raise AuthError("未授权——请先运行 auth-microsoft")
+        if not self.s.ms_client_id:
+            # 安装版没有 .env 时会走到这：别让 AADSTS900144 吓到用户
+            raise AuthError("未配置 Microsoft 应用 ID——设置页「集成」里填写后立即生效")
         r = self._http.post(
             f"https://login.microsoftonline.com/{self.s.ms_tenant}/oauth2/v2.0/token",
             data={"client_id": self.s.ms_client_id, "grant_type": "refresh_token",

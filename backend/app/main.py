@@ -45,7 +45,7 @@ async def lifespan(_: FastAPI):
         lock.release()
 
 
-app = FastAPI(title="StudySync AI", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="StudySync AI", version="1.2.1", lifespan=lifespan)
 app.include_router(router)
 app.add_middleware(
     CORSMiddleware,

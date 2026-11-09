@@ -10,6 +10,9 @@ interface SettingsResp {
   overridden: string[];
   rejected_keys?: string[];
   note?: string;
+  ms_client_id?: string;
+  ms_client_id_configured?: boolean;
+  env?: { frozen: boolean; data_dir: string };
 }
 
 
@@ -42,6 +45,10 @@ export default function Settings() {
   const [data, setData] = useState<SettingsResp | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState("");
+  const [msId, setMsId] = useState("");
+  const [msOk, setMsOk] = useState<boolean | null>(null);
+  const [msMsg, setMsMsg] = useState("");
+  const [envInfo, setEnvInfo] = useState("");
   const [ai, setAi] = useState({
     base_url: "https://aihubmix.com/v1", model: "gpt-4o-mini", api_key: "",
     key_set: false, enabled: false, busy: false, ok: false, msg: "",
@@ -55,6 +62,12 @@ export default function Settings() {
       setData(d);
       setForm(Object.fromEntries(
         Object.entries(d.settings).map(([k, v]) => [k, String(v)])));
+      setMsId(d.ms_client_id ?? "");
+      setMsOk(Boolean(d.ms_client_id_configured));
+      if (d.env) {
+        setEnvInfo((d.env.frozen ? "安装版" : "开发版")
+          + " · 数据目录 " + d.env.data_dir);
+      }
     }).catch(() => {});
     api<{ key_set: boolean; base_url: string; model: string; enabled: boolean }>(
       "/ai/status").then((s) => {
@@ -120,6 +133,19 @@ export default function Settings() {
     await put("/ai/config", { enabled: next }).catch(() => {});
   };
 
+  const saveMsId = async () => {
+    if (!msId.trim()) { setMsMsg("应用 ID 不能为空"); return; }
+    const r = await put<SettingsResp>("/settings", { ms_client_id: msId.trim() })
+      .catch((e: Error): SettingsResp => ({ settings: {}, overridden: [],
+        rejected_keys: [e.message] }));
+    if (r.rejected_keys?.length) {
+      setMsMsg("保存失败：" + r.rejected_keys.join(", "));
+      return;
+    }
+    setMsOk(Boolean(r.ms_client_id_configured));
+    setMsMsg("已保存并立即生效——回到「登录」页重新授权 Microsoft");
+  };
+
   const save = async () => {
     const body: Record<string, unknown> = {};
     for (const f of FIELDS) {
@@ -173,6 +199,36 @@ export default function Settings() {
   return (
     <div>
       <h1 className="mb-6 text-xl font-semibold">设置</h1>
+
+      <Section title="Microsoft 连接（To Do 同步）">
+        <div className="glass-panel flex flex-col gap-3 rounded-2xl p-6">
+          {msOk === false && (
+            <div className="rounded-lg bg-[var(--accent)]/15 px-4 py-3 text-xs leading-relaxed">
+              ⚠️ 未配置 Microsoft 应用 ID——采集到的任务无法推送到 To Do
+              （采集正常、只是同步失败，别被「刷新令牌失败」吓到）。
+              在下方填入后立即生效，再去「登录」页完成授权。
+            </div>
+          )}
+          <div>
+            <label className="mb-1 block text-xs text-[var(--ink-dim)]">
+              应用 ID（Azure 应用的 client_id，非机密，存于本机 .env）
+            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <input value={msId}
+                onChange={(e) => setMsId(e.target.value)}
+                placeholder="00000000-0000-0000-0000-000000000000"
+                className="min-w-72 flex-1 rounded-lg bg-white/8 px-3 py-2 font-mono text-sm outline-none focus:bg-white/12" />
+              <Btn tone="primary" onClick={saveMsId}>保存</Btn>
+              {msMsg && <span className="text-xs text-[var(--accent)]">{msMsg}</span>}
+            </div>
+          </div>
+          {envInfo && (
+            <p className="text-[11px] leading-relaxed text-[var(--ink-dim)]">
+              运行环境：{envInfo}（安装版与开发版各用各的数据库——专注/任务数据不互通）
+            </p>
+          )}
+        </div>
+      </Section>
 
       <Section title="自动主题（仅保存在本机浏览器）">
         <div className="glass-panel flex flex-col gap-4 rounded-2xl p-6">

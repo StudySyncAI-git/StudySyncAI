@@ -40,6 +40,32 @@ def ensure_default_assets() -> None:
             shutil.copy2(s, d)
 
 
+def set_env_value(key: str, value: str) -> None:
+    """把非敏感配置（如 MS_CLIENT_ID）写进数据目录 .env：已存在的键替换、否则追加，
+    并清掉设置缓存让新值立即生效。只允许白名单键——绝不往 .env 写秘密。"""
+    allowed = {"MS_CLIENT_ID", "TODO_LIST_NAME", "MS_TENANT"}
+    if key not in allowed:
+        raise ValueError(f"不允许通过设置页写 .env 键：{key}")
+    path = BACKEND_DIR / ".env"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    out, hit = [], False
+    for ln in lines:
+        st = ln.strip()
+        if st.startswith("#") or "=" not in st:
+            out.append(ln)
+            continue
+        k = st.split("=", 1)[0].strip()
+        if k.upper() == key:
+            out.append(f"{key}={value}")
+            hit = True
+        else:
+            out.append(ln)
+    if not hit:
+        out.append(f"{key}={value}")
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    get_settings.cache_clear()
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env", env_file_encoding="utf-8", extra="ignore"

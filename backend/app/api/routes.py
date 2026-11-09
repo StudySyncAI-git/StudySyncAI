@@ -38,7 +38,15 @@ def _settings_response(db) -> dict:
     ov = _overrides(db)
     data = {k: getattr(s, k) for k in SETTINGS_WHITELIST}
     data.update({k: v for k, v in ov.items() if k in SETTINGS_WHITELIST})
-    return {"settings": data, "overridden": sorted(ov.keys())}
+    from app.core.config import FROZEN
+    return {
+        "settings": data,
+        "overridden": sorted(ov.keys()),
+        # MS_CLIENT_ID 非敏感（公开应用 ID）但存 .env 而非 overrides：装版/开发版各读各的
+        "ms_client_id": s.ms_client_id,
+        "ms_client_id_configured": bool(s.ms_client_id),
+        "env": {"frozen": FROZEN, "data_dir": str(s.data_dir)},
+    }
 
 
 @router.get("/settings")
@@ -50,7 +58,14 @@ def read_settings() -> dict:
 def write_settings(body: dict) -> dict:
     db = make_session()
     ov = _overrides(db)
-    bad = [k for k in body if k not in SETTINGS_WHITELIST]
+    bad = [k for k in body if k not in SETTINGS_WHITELIST and k != "ms_client_id"]
+    # ms_client_id 走 .env（应用身份是配置文件级，且安装版没有可用的 overrides 前置）
+    if "ms_client_id" in body:
+        from app.core.config import set_env_value
+        try:
+            set_env_value("MS_CLIENT_ID", str(body["ms_client_id"]).strip())
+        except ValueError as e:
+            return {"error": str(e)}
     for k, v in body.items():
         if k in SETTINGS_WHITELIST:
             ov[k] = v
@@ -58,7 +73,7 @@ def write_settings(body: dict) -> dict:
     db.commit()
     resp = _settings_response(db)
     resp["rejected_keys"] = bad
-    resp["note"] = "轮询频率等改动在服务重启后完全生效"
+    resp["note"] = "轮询频率等改动在服务重启后完全生效；Microsoft 应用 ID 立即生效"
     return resp
 
 
@@ -75,6 +90,8 @@ def health() -> dict:
         "db": s.db_path.exists(),
         "ms_authed": GraphClient(s).has_refresh_token(),
         "chaoxing_session": ChaoxingHTTP().has_session(),
+        # 安装版没配 MS_CLIENT_ID 时（1.2.1 之前的坑）：前端横幅引导去设置页
+        "ms_client_id_configured": bool(s.ms_client_id),
     }
 
 
