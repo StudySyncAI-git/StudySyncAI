@@ -13,7 +13,7 @@ from app.core.instance import InstanceLock
 from app.core.logging import setup_logging
 from app.db import ensure_columns, make_engine
 from app.models import Base
-from app.scheduler import start_scheduler
+from app.scheduler import start_scheduler, stop_scheduler
 
 import app.knowledge.models  # noqa: F401  确保知识库表随 create_all 建表
 
@@ -32,7 +32,7 @@ async def lifespan(_: FastAPI):
     added = ensure_columns(_eng)    # 旧库补新列（recurrence/reminder_minutes 等）
     if added:
         log.info("轻量迁移：补了 %d 列", added)
-    sched = start_scheduler()
+    start_scheduler()
     # 已登录但从未存过身份资料的老用户：后台补抓一次姓名/头像（失败静默）
     import threading as _th
     from app.sync.profile import backfill_if_missing
@@ -40,12 +40,11 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
-        if sched:
-            sched.shutdown(wait=False)
+        stop_scheduler()
         lock.release()
 
 
-app = FastAPI(title="StudySync AI", version="1.2.1", lifespan=lifespan)
+app = FastAPI(title="StudySync AI", version="1.2.2", lifespan=lifespan)
 app.include_router(router)
 app.add_middleware(
     CORSMiddleware,

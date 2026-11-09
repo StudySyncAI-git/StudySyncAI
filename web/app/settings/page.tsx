@@ -18,7 +18,7 @@ interface SettingsResp {
 
 const FIELDS: { key: string; label: string; hint: string; type?: string;
   options?: [string, string][] }[] = [
-  { key: "poll_enabled", label: "自动轮询", hint: "关闭后仅手动采集", type: "bool" },
+  { key: "poll_enabled", label: "自动轮询", hint: "安装版默认开；关闭后仅手动采集（提醒/重试不受影响），改完即时生效", type: "bool" },
   { key: "poll_interval_minutes", label: "轮询间隔（分钟）", hint: "默认 10，±30 秒抖动", type: "number" },
   { key: "poll_interval_night_minutes", label: "夜间间隔（分钟）", hint: "静默时段内的间隔", type: "number" },
   { key: "quiet_start", label: "静默开始（时）", hint: "0–23", type: "number" },

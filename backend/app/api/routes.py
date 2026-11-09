@@ -71,9 +71,18 @@ def write_settings(body: dict) -> dict:
             ov[k] = v
     db.merge(UserSetting(key="overrides", value=json.dumps(ov, ensure_ascii=False)))
     db.commit()
+    # 轮询/对账相关键即时生效：按新配置重建调度器（提醒等常驻 job 不受连坐）
+    SCHED_KEYS = {"poll_enabled", "poll_interval_minutes", "poll_interval_night_minutes",
+                  "quiet_start", "quiet_end", "reconcile_enabled"}
+    if SCHED_KEYS & body.keys():
+        from app.scheduler import restart_scheduler
+        try:
+            restart_scheduler()
+        except Exception:
+            logging.getLogger("app.settings").exception("调度器热重启失败（下次启动生效）")
     resp = _settings_response(db)
     resp["rejected_keys"] = bad
-    resp["note"] = "轮询频率等改动在服务重启后完全生效；Microsoft 应用 ID 立即生效"
+    resp["note"] = "轮询开关与频率已即时生效；Microsoft 应用 ID 立即生效"
     return resp
 
 

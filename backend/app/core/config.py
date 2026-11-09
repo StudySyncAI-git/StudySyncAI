@@ -66,6 +66,17 @@ def set_env_value(key: str, value: str) -> None:
     get_settings.cache_clear()
 
 
+def apply_frozen_defaults(s: Settings) -> Settings:
+    """安装版体验默认值：轮询默认开（.env 里显式写 POLL_ENABLED=0 仍可关闭）。
+
+    model_fields_set 只含真正来自 .env/环境变量/构造参数的键——缺省字段不在其中，
+    借此区分「用户没配置」和「用户显式配了关闭」。
+    """
+    if FROZEN and "poll_enabled" not in s.model_fields_set:
+        s.poll_enabled = True
+    return s
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env", env_file_encoding="utf-8", extra="ignore"
@@ -120,7 +131,7 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    s = Settings()
+    s = apply_frozen_defaults(Settings())
     s.data_dir.mkdir(parents=True, exist_ok=True)
     ensure_default_assets()
     return s

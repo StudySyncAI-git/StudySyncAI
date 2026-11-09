@@ -243,52 +243,78 @@ def ingest_course(course_id: int, material_types: set[str] | None = None) -> dic
     _ingest_state.update(running=True, course_id=course_id, total=0,
                          done=0, failed=0, current="正在读取资料清单…")
     try:
-        # ── 扫描阶段（顶层 + 文件夹）──
+        # ── 扫描阶段（资料库文件夹 + 章节知识点卡片）──
         def _scan_progress(n_files: int, folder: str) -> None:
             _ingest_state.update(
-                current=f"扫描文件夹「{folder[:24]}」（已发现 {n_files} 个文件）",
+                current=f"扫描「{folder[:24]}」（已发现 {n_files} 个文件）",
                 total=n_files)
 
         materials_all, folders = walk_materials(http, course, progress=_scan_progress)
         result["folders"] = folders
+        # V1.2.2：章节型课程——资料挂知识点卡片里的（视频课自动止损，见 chapters.py）
+        from app.knowledge.chapters import walk_chapter_materials
+        try:
+            chapter_docs, nodes_probed = walk_chapter_materials(
+                http, course, progress=_scan_progress)
+        except Exception as e:  # noqa: BLE001
+            chapter_docs, nodes_probed = [], 0
+            log.warning("章节扫描失败（不影响资料库部分）：%s", e)
+        result["chapter_nodes"] = nodes_probed
+        result["chapter_files"] = len(chapter_docs)
         materials = [m for m in materials_all
                      if m["name"].lower().endswith(tuple(f".{t}" for t in types))]
-        skipped = len(materials_all) - len(materials)
         legacy = sum(1 for m in materials_all
                      if m["name"].lower().endswith(LEGACY_TYPES))
-        _ingest_state.update(total=len(materials))
-        result["total"] = len(materials)
-        log.info("知识库入库：%s（%d 个文件，扫描了 %d 个文件夹）",
-                 course.name, len(materials), folders)
+        # 章节 .doc/.ppt 会在下载阶段尝试官方转档 PDF，失败才算跳过（计入 failed）
+        from app.knowledge.chapters import download_chapter_file, resolve_download
+        all_mats: list[dict] = materials + chapter_docs
+        _ingest_state.update(total=len(all_mats))
+        result["total"] = len(all_mats)
+        log.info("知识库入库：%s（资料库 %d + 章节 %d，扫了 %d 个文件夹 %d 个知识点）",
+                 course.name, len(materials), len(chapter_docs), folders,
+                 result.get("chapter_nodes", 0))
         if legacy:
             result["message"] = f"另有 {legacy} 个旧版 Office 文件（.doc/.ppt）暂不支持解析，已跳过"
-        if not materials:
+        if not all_mats:
             result["message"] = (
-                "资料库为空——这门课的资源可能挂在「章节」内容里（暂不支持），"
-                "或老师没有上传文件" if not materials_all else
-                f"找到 {len(materials_all)} 个文件但都不是可解析的文档类型"
-                f"（支持 {'/'.join(sorted(types))}）")
+                "资料库与章节都为空——老师没有上传可解析的文档"
+                if not materials_all and not chapter_docs else
+                f"找到文件但都不是可解析的文档类型（支持 {'/'.join(sorted(types))}，"
+                "章节里的旧版 .doc/.ppt 会尝试官方转档 PDF）")
             return result
 
         # ── 下载入库阶段 ──
-        for mat in materials:
+        for mat in all_mats:
             _ingest_state["current"] = mat["name"]
             try:
-                path = _download(http, course, mat, save_dir,
-                                 _entry_cache.get((course.provider_course_id,
-                                                   course.clazz_id), {}).get("cpi", ""))
+                is_chapter = "objectid" in mat
+                if is_chapter:
+                    info = resolve_download(http, mat)
+                    path = download_chapter_file(http, mat, info, save_dir) if info else None
+                else:
+                    path = _download(http, course, mat, save_dir,
+                                     _entry_cache.get((course.provider_course_id,
+                                                       course.clazz_id), {}).get("cpi", ""))
                 if path is None:
                     _ingest_state["failed"] += 1
                     continue
                 h = file_hash(path)
-                doc = db.scalars(select(KbDocument).where(
-                    KbDocument.course_id == course.id,
-                    KbDocument.data_id == mat["data_id"])).first()
+                if is_chapter:
+                    doc = db.scalars(select(KbDocument).where(
+                        KbDocument.course_id == course.id,
+                        KbDocument.objectid == mat["objectid"])).first()
+                else:
+                    doc = db.scalars(select(KbDocument).where(
+                        KbDocument.course_id == course.id,
+                        KbDocument.data_id == mat["data_id"])).first()
                 if doc is not None and doc.content_hash == h:
                     _ingest_state["done"] += 1
                     continue  # 未变，跳过
                 if doc is None:
-                    doc = KbDocument(course_id=course.id, data_id=mat["data_id"],
+                    doc = KbDocument(course_id=course.id,
+                                     data_id=mat.get("data_id", 0),
+                                     objectid=mat.get("objectid", ""),
+                                     origin="chapter" if is_chapter else "folder",
                                      name=mat["name"], file_path=str(path))
                     db.add(doc)
                     db.flush()

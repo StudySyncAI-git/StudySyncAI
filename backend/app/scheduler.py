@@ -17,6 +17,7 @@ from app.sync.pipeline import poll_once
 
 log = logging.getLogger("scheduler")
 _last_ok = 0.0
+_sched: BackgroundScheduler | None = None
 
 
 def _in_quiet_window(hour: int, start: int, end: int) -> bool:
@@ -25,14 +26,16 @@ def _in_quiet_window(hour: int, start: int, end: int) -> bool:
 
 def poll_job(push_to_todo: bool = True) -> dict | None:
     global _last_ok
-    s = get_settings()
+    from app.core.settings_service import effective_settings
+    db = make_session()
+    s = effective_settings(db)  # 尊重设置页覆盖（夜间间隔等可热改）
     now = datetime.now()
     if _in_quiet_window(now.hour, s.quiet_start, s.quiet_end) and \
             time.time() - _last_ok < s.poll_interval_night_minutes * 60:
         log.debug("夜间静默窗口，跳过本轮")
         return None
     try:
-        stats = poll_once(make_session(), s, push_to_todo=push_to_todo)
+        stats = poll_once(db, s, push_to_todo=push_to_todo)
     except Exception:
         log.exception("轮询任务异常（不中断调度器）")
         return None
@@ -120,16 +123,25 @@ def reminder_job() -> dict | None:
         return None
 
 
-def start_scheduler() -> BackgroundScheduler | None:
-    s = get_settings()
-    if not s.poll_enabled:
-        log.info("轮询未启用（POLL_ENABLED=0）")
-        return None
+def start_scheduler() -> BackgroundScheduler:
+    """构建并启动调度器（幂等：已存在则先关旧的再建新的）。
+
+    V1.2.2 起调度器常驻——「自动轮询」只控制 poll 这一个 job，
+    提醒/重试/对账/博客导出不再被轮询开关连坐（此前 POLL_ENABLED=0 会全灭）。
+    配置一律走 effective_settings（.env + 设置页覆盖合并）。
+    """
+    global _sched
+    from app.core.settings_service import effective_settings
+    s = effective_settings(make_session())
+
+    if _sched is not None:
+        stop_scheduler()
     sched = BackgroundScheduler(timezone="Asia/Shanghai")
-    sched.add_job(
-        poll_job, "interval", minutes=s.poll_interval_minutes, jitter=30,
-        max_instances=1, coalesce=True, next_run_time=datetime.now(),
-        id="poll", name="chaoxing-poll")
+    if s.poll_enabled:
+        sched.add_job(
+            poll_job, "interval", minutes=s.poll_interval_minutes, jitter=30,
+            max_instances=1, coalesce=True, next_run_time=datetime.now(),
+            id="poll", name="chaoxing-poll")
     sched.add_job(
         retry_job, "interval", seconds=60, max_instances=1, coalesce=True,
         id="retry", name="sync-retry")
@@ -149,8 +161,26 @@ def start_scheduler() -> BackgroundScheduler | None:
         blog_export_job, "cron", hour=0, minute=15,
         max_instances=1, coalesce=True, id="blog-export", name="blog-snapshot")
     sched.start()
-    log.info("调度器已启动：poll=%dmin(±30s) / retry=60s / reconcile=1h(delta)+每日04:30(full)"
-             " / reminders=60s / blog-export=每日00:15，夜间 %d-%d 点降频为 %d 分钟",
-             s.poll_interval_minutes, s.quiet_start, s.quiet_end,
-             s.poll_interval_night_minutes)
+    _sched = sched
+    log.info("调度器已启动：%s / retry=60s / reconcile=%s / reminders=60s / blog-export=每日00:15"
+             "，夜间 %d-%d 点降频为 %d 分钟",
+             f"poll={s.poll_interval_minutes}min(±30s)" if s.poll_enabled else "poll=关（仅手动采集）",
+             "1h(delta)+每日04:30(full)" if s.reconcile_enabled else "关",
+             s.quiet_start, s.quiet_end, s.poll_interval_night_minutes)
     return sched
+
+
+def stop_scheduler() -> None:
+    global _sched
+    if _sched is not None:
+        try:
+            _sched.shutdown(wait=False)
+        except Exception:
+            pass
+        _sched = None
+
+
+def restart_scheduler() -> BackgroundScheduler:
+    """设置页改了轮询相关配置后调用：按新配置重建调度器，无需重启程序。"""
+    stop_scheduler()
+    return start_scheduler()

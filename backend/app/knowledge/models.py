@@ -16,6 +16,9 @@ class KbDocument(Base):
     name: Mapped[str] = mapped_column(String(255))
     file_path: Mapped[str] = mapped_column(Text)
     data_id: Mapped[str] = mapped_column(Integer, index=True)  # 学习通资料 ID
+    # V1.2.2 章节型：卡片附件的 objectid（32 位十六进制，与 int 型 data_id 不同源）
+    objectid: Mapped[str] = mapped_column(String(40), default="", index=True)
+    origin: Mapped[str] = mapped_column(String(16), default="folder")  # folder / chapter
     file_type: Mapped[str] = mapped_column(String(16), default="")  # pdf/docx/pptx/other
     size: Mapped[int] = mapped_column(Integer, default=0)  # bytes
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)

@@ -34,14 +34,16 @@
 
 html[data-theme="light"] {
   --bg-base: #dec68a;
-  --accent: #5a8094;
-  --accent-rgb: 90, 128, 148;
+  /* V1.2.2 对比度修缮：accent/ink-dim/分类色压深明度（色相不变），
+     面板上文字全部 ≥4.5:1（WCAG AA），底色上装饰用 ≥3:1 */
+  --accent: #3f647a;
+  --accent-rgb: 63, 100, 122;
   --ink: #2b2a22;
-  --ink-dim: #6b6650;
-  --c-homework: #5a8094;
-  --c-exam: #c25b4e;
-  --c-quiz: #a06a1c;
-  --c-notice: #7a8a8f;
+  --ink-dim: #57523e;
+  --c-homework: #3f647a;
+  --c-exam: #9d4136;
+  --c-quiz: #7f540e;
+  --c-notice: #4d5f67;
   --glow1: #f2e2b8;
   --glow2: #9db8c8;
   --glow3: #f7ecc9;
