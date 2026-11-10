@@ -56,6 +56,10 @@ export default function Settings() {
   const [theme, setTheme] = useState<ThemeSnapshot | null>(null);
   const [geoForm, setGeoForm] = useState({ lat: "", lon: "" });
   const [themeMsg, setThemeMsg] = useState("");
+  const [blog, setBlog] = useState({
+    path: "", last_export: "", cells: 0, has_page: false, busy: false,
+  });
+  const [blogMsg, setBlogMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     api<SettingsResp>("/settings").then((d) => {
@@ -68,6 +72,12 @@ export default function Settings() {
         setEnvInfo((d.env.frozen ? "安装版" : "开发版")
           + " · 数据目录 " + d.env.data_dir);
       }
+    }).catch(() => {});
+    api<{ path: string; last_export?: string; cells?: number; has_page?: boolean }>(
+      "/blog/config").then((b) => {
+      setBlog((p) => ({ ...p, path: b.path,
+        last_export: b.last_export ?? "", cells: b.cells ?? 0,
+        has_page: Boolean(b.has_page) }));
     }).catch(() => {});
     api<{ key_set: boolean; base_url: string; model: string; enabled: boolean }>(
       "/ai/status").then((s) => {
@@ -196,6 +206,38 @@ export default function Settings() {
     );
   };
 
+  const saveBlog = async () => {
+    const path = blog.path.trim();
+    const r = await post<{ ok: boolean; error?: string }>("/blog/config", { path })
+      .catch((e: Error): { ok: boolean; error?: string } => ({ ok: false, error: e.message }));
+    setBlogMsg(r.ok
+      ? { ok: true, text: path ? "目录已保存" : "已停用联动" }
+      : { ok: false, text: r.error ?? "保存失败" });
+  };
+
+  const exportBlog = async () => {
+    if (!blog.path.trim()) {
+      setBlogMsg({ ok: false, text: "先填博客根目录并保存" });
+      return;
+    }
+    interface BlogExportResp { ok: boolean; path?: string; cells?: number; error?: string }
+    setBlog((p) => ({ ...p, busy: true }));
+    setBlogMsg({ ok: true, text: "导出中…" });
+    const r = await post<BlogExportResp>("/blog/export").catch(
+      (e: Error): BlogExportResp => ({ ok: false, error: e.message }));
+    setBlog((p) => ({ ...p, busy: false }));
+    if (!r.ok) {
+      setBlogMsg({ ok: false, text: r.error ?? "导出失败" });
+      return;
+    }
+    setBlogMsg({ ok: true, text: `已导出 ${r.cells} 格热力图到 source/studysync/` });
+    api<{ last_export?: string; cells?: number }>("/blog/config").then((b) => {
+      setBlog((p) => ({ ...p,
+        last_export: b.last_export ?? p.last_export,
+        cells: b.cells ?? p.cells }));
+    }).catch(() => {});
+  };
+
   return (
     <div>
       <h1 className="mb-6 text-xl font-semibold">设置</h1>
@@ -309,6 +351,46 @@ export default function Settings() {
             <Btn tone="primary" onClick={save}>保存设置</Btn>
             {msg && <span className="ml-3 text-xs text-[var(--accent)]">{msg}</span>}
           </div>
+        </div>
+      </Section>
+
+      <Section title="博客联动（脱敏学习快照）">
+        <div className="glass-panel flex flex-col gap-4 rounded-2xl p-6">
+          <div>
+            <label className="mb-1 block text-xs text-[var(--ink-dim)]">
+              Hexo 博客根目录（如 D:\Blog；清空保存 = 停用联动）
+            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <input value={blog.path}
+                onChange={(e) => setBlog({ ...blog, path: e.target.value })}
+                placeholder="D:\Blog"
+                className="min-w-72 flex-1 rounded-lg bg-white/8 px-3 py-2 font-mono text-sm outline-none focus:bg-white/12" />
+              <Btn tone="primary" onClick={saveBlog}>保存目录</Btn>
+              <Btn onClick={exportBlog} disabled={blog.busy}>
+                {blog.busy ? "导出中…" : "立即导出"}
+              </Btn>
+            </div>
+          </div>
+          {blogMsg && (
+            <span className={`text-xs ${blogMsg.ok ? "text-[var(--accent)]" : "text-[var(--c-exam)]"}`}>
+              {blogMsg.text}
+            </span>
+          )}
+          <p className="text-xs leading-relaxed">
+            {blog.path ? (
+              <>
+                {blog.last_export
+                  ? `上次导出 ${blog.last_export.slice(0, 16).replace("T", " ")}（${blog.cells} 格热力图）`
+                  : "尚未导出过"}
+                {" · "}博客页面{blog.has_page ? "已就绪" : "缺 index.html（首次配置时从博客侧放一次）"}
+                {" · "}每日 00:15 自动导出
+              </>
+            ) : "未启用——配置目录后，专注热力图与完成计数会定时同步到你的博客。"}
+          </p>
+          <p className="text-[11px] leading-relaxed text-[var(--ink-dim)]">
+            只导出聚合数字（专注分钟、热度分档、任务完成计数），课程名与任务标题绝不出本机；
+            快照写到博客的 source/studysync/snapshot.json，由同目录静态页原样发布。
+          </p>
         </div>
       </Section>
 

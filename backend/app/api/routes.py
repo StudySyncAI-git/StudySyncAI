@@ -1190,8 +1190,9 @@ def center_todo_import(body: dict) -> dict:
 
 @router.get("/blog/config")
 def blog_config_get() -> dict:
-    from app.sync.blog_export import get_blog_path
-    return {"path": get_blog_path(make_session())}
+    from app.sync.blog_export import get_blog_path, snapshot_info
+    path = get_blog_path(make_session())
+    return {"path": path, **snapshot_info(path)}
 
 
 @router.post("/blog/config")

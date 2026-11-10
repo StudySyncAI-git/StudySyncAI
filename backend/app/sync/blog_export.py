@@ -88,6 +88,24 @@ def export_snapshot(db, blog_path: str | None = None) -> dict:
         return {"ok": False, "error": str(e)}
 
 
+def snapshot_info(blog_path: str) -> dict:
+    """已导出快照的元信息（设置页显示「上次导出」）。路径空/文件缺失不炸。"""
+    out = {"last_export": "", "cells": 0, "has_page": False}
+    if not blog_path:
+        return out
+    try:
+        d = Path(blog_path) / _SNAPSHOT_SUBDIR
+        f = d / "snapshot.json"
+        if f.is_file():
+            data = json.loads(f.read_text(encoding="utf-8"))
+            out["last_export"] = str(data.get("generated_at", ""))
+            out["cells"] = len((data.get("focus") or {}).get("heatmap") or [])
+        out["has_page"] = (d / "index.html").is_file()
+    except (OSError, ValueError):
+        pass
+    return out
+
+
 def blog_export_job() -> dict | None:
     """调度器每日任务：配置了博客目录才导出。"""
     from app.db import make_session

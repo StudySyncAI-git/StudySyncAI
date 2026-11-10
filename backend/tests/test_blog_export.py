@@ -8,6 +8,7 @@ from app.sync.blog_export import (
     export_snapshot,
     get_blog_path,
     set_blog_path,
+    snapshot_info,
 )
 
 
@@ -62,3 +63,26 @@ def test_export_without_path(db):
     db.commit()
     r = export_snapshot(db)
     assert not r["ok"] and "未配置" in r["error"]
+
+
+def test_snapshot_info_roundtrip(db, tmp_path):
+    """设置页状态：导出后能读到上次时间/格数；页面就绪标记跟 index.html 走。"""
+    set_blog_path(db, str(tmp_path))
+    export_snapshot(db)
+    info = snapshot_info(get_blog_path(db))
+    assert info["cells"] == 182
+    assert info["last_export"]  # generated_at 非空
+    assert info["has_page"] is False  # 页面文件由博客侧提供，导出不管它
+    (tmp_path / "source" / "studysync" / "index.html").write_text("x", encoding="utf-8")
+    assert snapshot_info(str(tmp_path))["has_page"] is True
+
+
+def test_snapshot_info_tolerates_bad_state(db, tmp_path):
+    """空路径 / 目录不存在 / 快照坏 JSON：全空返回不炸。"""
+    empty = {"last_export": "", "cells": 0, "has_page": False}
+    assert snapshot_info("") == empty
+    assert snapshot_info(str(tmp_path / "不存在")) == empty
+    d = tmp_path / "source" / "studysync"
+    d.mkdir(parents=True)
+    (d / "snapshot.json").write_text("{坏的", encoding="utf-8")
+    assert snapshot_info(str(tmp_path)) == empty
