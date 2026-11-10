@@ -43,9 +43,11 @@ a = Analysis(
 )
 
 # 砍 jieba 死重：只用 jieba.lcut（经典分词+HMM），不需要 LAC 模型 / TF-IDF 词典 / 词性标注
+# TOC 条目是 (dest, src, typecode)：dest 才是包内相对路径；用 src（磁盘绝对路径）
+# 去 startswith("jieba/...") 永远匹配不上，裁剪会静默失效、包体白胖 ~14MB。
 _JIEBA_SKIP = ("jieba/lac_small", "jieba/analyse", "jieba/posseg")
 a.datas = [d for d in a.datas
-           if not any(d[1].replace("\\", "/").startswith(s) for s in _JIEBA_SKIP)]
+           if not any(d[0].replace("\\", "/").startswith(s) for s in _JIEBA_SKIP)]
 
 pyz = PYZ(a.pure)
 

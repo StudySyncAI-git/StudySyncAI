@@ -98,6 +98,7 @@ class Settings(BaseSettings):
     # 服务
     host: str = "127.0.0.1"
     port: int = 8710
+    lan_enabled: bool = False  # 手机互联：开后重启绑 0.0.0.0（/api 有配对令牌守卫）
     log_level: str = "INFO"
     dev_reload: bool = False  # 开发期热重载（RELOAD=1）
 

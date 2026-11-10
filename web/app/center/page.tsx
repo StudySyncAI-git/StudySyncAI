@@ -532,6 +532,18 @@ export default function Center() {
                 去学习通打开 ↗
               </a>
             )}
+            {!i.done && isEditable(i) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] opacity-70">改期：</span>
+                {[["day", "今天"], ["planned", "明天"], ["nodue", "无截止"]].map(([k, l]) => (
+                  <button key={k}
+                    onClick={() => reschedule(i, k)}
+                    className="rounded-lg bg-[color-mix(in_srgb,var(--ink)_8%,transparent)] px-2 py-1 text-[11px] transition-colors hover:bg-[var(--accent)]/16 hover:text-[var(--ink)]">
+                    {l}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="mt-2 opacity-70">
               {i.source === "local"
                 ? isEditable(i)

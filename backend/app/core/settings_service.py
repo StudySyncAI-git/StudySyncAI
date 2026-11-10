@@ -19,7 +19,7 @@ SETTINGS_WHITELIST = {
     "quiet_start", "quiet_end", "withdrawn_strategy", "respect_remote_deletes",
     "reconcile_enabled", "ai_enabled", "llm_model", "confidence_threshold",
     "todo_list_name", "notice_pages", "http_min_interval", "log_level",
-    "reminder_enabled", "reminder_sound", "aihubmix_base_url",
+    "reminder_enabled", "reminder_sound", "aihubmix_base_url", "lan_enabled",
 }
 
 

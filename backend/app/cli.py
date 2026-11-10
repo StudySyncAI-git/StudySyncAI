@@ -281,16 +281,20 @@ def cmd_gui() -> int:
     import time
 
     s = get_settings()
+    # 手机互联（V1.2.4）：开启后绑 0.0.0.0（按生效配置，设置页可改，重启生效）
+    from app.core.lan import bind_host
+    from app.db import make_session
+    s.host = bind_host(make_session())
     url = f"http://127.0.0.1:{s.port}"
 
     def _wait_ready(timeout: float = 60.0) -> bool:
         for _ in range(int(timeout / 0.5)):
             time.sleep(0.5)
-            if _port_alive(s.host, s.port):
+            if _port_alive("127.0.0.1", s.port):  # 0.0.0.0 监听也覆盖回环，Windows 连不了 0.0.0.0
                 return True
         return False
 
-    if _port_alive(s.host, s.port):
+    if _port_alive("127.0.0.1", s.port):
         _open_desktop_window(url)  # 已有实例：只开窗口（窗口关不影响后台服务）
         return 0
 
@@ -350,6 +354,9 @@ def cmd_serve() -> int:
     import uvicorn
 
     s = get_settings()
+    from app.core.lan import bind_host
+    from app.db import make_session
+    s.host = bind_host(make_session())
     _out(f"[SERVE] http://{s.host}:{s.port}（Ctrl+C 退出）")
     uvicorn.run("app.main:app", host=s.host, port=s.port,
                 log_level=s.log_level.lower(),

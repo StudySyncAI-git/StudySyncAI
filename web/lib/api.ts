@@ -1,12 +1,38 @@
 "use client";
 
+/* 手机互联配对令牌（V1.2.4）：设置页二维码打开 http://<pc>:8710/#pair=<token>
+   ——锚点不会发到服务端（不进访问日志）；存 localStorage 后剥掉 URL。
+   之后所有 /api 请求带上 Authorization 头，PC 端守卫只认这个。 */
+const PAIR_KEY = "ss:lan-token";
+export function pairToken(): string | null {
+  try { return localStorage.getItem(PAIR_KEY); } catch { return null; }
+}
+function capturePairToken(): void {
+  try {
+    const m = window.location.hash.match(/(?:^#|&)pair=([A-Za-z0-9_-]+)/);
+    if (m) {
+      localStorage.setItem(PAIR_KEY, m[1]);
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  } catch { /* 存不进就算了 */ }
+}
+if (typeof window !== "undefined") capturePairToken();
+
 export async function api<T = unknown>(path: string, opts?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const tok = pairToken();
+  if (tok) headers.Authorization = `Bearer ${tok}`;
   const r = await fetch(`/api${path}`, {
-    headers: { "Content-Type": "application/json" },
+    headers,
     cache: "no-store",
     ...opts,
   });
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`.slice(0, 120));
+  if (!r.ok) {
+    if (r.status === 401 && tok) {
+      throw new Error("配对令牌失效——请在 PC 设置页「手机互联」重新扫码配对");
+    }
+    throw new Error(`${r.status} ${await r.text()}`.slice(0, 120));
+  }
   return r.json() as Promise<T>;
 }
 

@@ -69,6 +69,11 @@ def write_settings(body: dict) -> dict:
     for k, v in body.items():
         if k in SETTINGS_WHITELIST:
             ov[k] = v
+    # 开局域网访问时顺带确保配对令牌存在（守卫中间件要求非空令牌才放行）
+    lan_on = bool(body.get("lan_enabled", ov.get("lan_enabled", False)))
+    if lan_on:
+        from app.core.lan import ensure_token
+        ensure_token(db)
     db.merge(UserSetting(key="overrides", value=json.dumps(ov, ensure_ascii=False)))
     db.commit()
     # 轮询/对账相关键即时生效：按新配置重建调度器（提醒等常驻 job 不受连坐）
@@ -83,7 +88,35 @@ def write_settings(body: dict) -> dict:
     resp = _settings_response(db)
     resp["rejected_keys"] = bad
     resp["note"] = "轮询开关与频率已即时生效；Microsoft 应用 ID 立即生效"
+    if "lan_enabled" in body:
+        resp["note"] += "；局域网访问开关重启应用后生效"
     return resp
+
+
+# ---------------- 手机互联（V1.2.4） ----------------
+
+@router.get("/system/lan-info")
+def lan_info() -> dict:
+    """设置页「手机互联」卡片的数据：开关状态/配对令牌/本机地址。
+
+    含令牌本身——非本机来源必须已持令牌才能过守卫（等于只泄给已配对方）。
+    """
+    from app.core.lan import ensure_token, get_token, pair_base_urls
+    from app.core.settings_service import effective_settings
+
+    db = make_session()
+    try:
+        enabled = effective_settings(db).lan_enabled
+        token = ensure_token(db) if enabled else get_token(db)
+        s = get_settings()
+        return {
+            "enabled": enabled,
+            "token": token,
+            "port": s.port,
+            "urls": pair_base_urls(s.port) if enabled else [],
+        }
+    finally:
+        db.close()
 
 
 # ---------------- 健康与仪表盘 ----------------

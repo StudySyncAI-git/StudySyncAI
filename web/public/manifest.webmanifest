@@ -1,0 +1,16 @@
+{
+  "name": "StudySync AI",
+  "short_name": "StudySync",
+  "description": "学习通任务 · 专注计时 · 多端同步",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#dec68a",
+  "theme_color": "#dec68a",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

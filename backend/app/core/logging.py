@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import re
 import sys
+from collections.abc import Mapping
 
 from app.core import security
 
@@ -37,8 +38,17 @@ def redact(text: str) -> str:
 class RedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if record.args:
-            record.args = tuple(redact(a) if isinstance(a, str) else a
-                                for a in record.args)
+            if isinstance(record.args, Mapping):
+                # logging 会把「单个 Mapping 参数」解包成 dict（供 %(name)s 占位符用）。
+                # 必须保持 Mapping 类型：若用 tuple(...) 迭代 dict，只会留下 keys，
+                # getMessage() 随即抛 "not all arguments converted during string formatting"。
+                record.args = {
+                    k: redact(v) if isinstance(v, str) else v
+                    for k, v in record.args.items()
+                }
+            else:
+                record.args = tuple(redact(a) if isinstance(a, str) else a
+                                    for a in record.args)
         record.msg = redact(str(record.msg))
         return True
 

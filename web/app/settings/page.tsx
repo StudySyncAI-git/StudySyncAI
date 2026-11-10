@@ -60,6 +60,38 @@ export default function Settings() {
     path: "", last_export: "", cells: 0, has_page: false, busy: false,
   });
   const [blogMsg, setBlogMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [lan, setLan] = useState<{ enabled: boolean; token: string; port: number; urls: string[] } | null>(null);
+  const [lanQr, setLanQr] = useState("");
+  const [lanMsg, setLanMsg] = useState("");
+
+  const loadLan = () => {
+    api<{ enabled: boolean; token: string; port: number; urls: string[] }>(
+      "/system/lan-info").then(async (d) => {
+      setLan(d);
+      setLanQr("");
+      if (d.enabled && d.urls.length && d.token) {
+        const pairUrl = `${d.urls[0]}/#pair=${d.token}`;
+        const QRCode = (await import("qrcode")).default;
+        setLanQr(await QRCode.toDataURL(pairUrl, { width: 220, margin: 1 }));
+      }
+    }).catch(() => {});
+  };
+
+  const toggleLan = async () => {
+    if (!lan) return;
+    const next = !lan.enabled;
+    setLanMsg(next ? "开启中…" : "关闭中…");
+    const r = await put<SettingsResp>("/settings", { lan_enabled: next }).catch(
+      (e: Error): SettingsResp => ({ settings: {}, overridden: [], rejected_keys: [e.message] }));
+    if (r.rejected_keys?.length) {
+      setLanMsg("保存失败：" + r.rejected_keys.join(", "));
+      return;
+    }
+    setLanMsg(next
+      ? "已开启——重启 StudySync 后手机才能连上（关掉窗口再打开即可）"
+      : "已关闭（重启后手机将无法访问）");
+    loadLan();
+  };
 
   useEffect(() => {
     api<SettingsResp>("/settings").then((d) => {
@@ -79,6 +111,7 @@ export default function Settings() {
         last_export: b.last_export ?? "", cells: b.cells ?? 0,
         has_page: Boolean(b.has_page) }));
     }).catch(() => {});
+    loadLan();
     api<{ key_set: boolean; base_url: string; model: string; enabled: boolean }>(
       "/ai/status").then((s) => {
       setAi((prev) => ({ ...prev, base_url: s.base_url, model: s.model,
@@ -390,6 +423,68 @@ export default function Settings() {
           <p className="text-[11px] leading-relaxed text-[var(--ink-dim)]">
             只导出聚合数字（专注分钟、热度分档、任务完成计数），课程名与任务标题绝不出本机；
             快照写到博客的 source/studysync/snapshot.json，由同目录静态页原样发布。
+          </p>
+        </div>
+      </Section>
+
+      <Section title="手机互联（同一账户，多端同步）">
+        <div className="glass-panel flex flex-col gap-4 rounded-2xl p-6">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-sm">允许手机 / 平板在局域网访问本机</div>
+              <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--ink-dim)]">
+                手机会配对到这台电脑的数据：勾任务、计专注都是同一个账户，实时互通。
+              </div>
+            </div>
+            <button
+              onClick={toggleLan}
+              className={`h-6 w-11 shrink-0 rounded-full transition-colors ${
+                lan?.enabled ? "bg-[var(--accent)]/70" : "bg-white/12"}`}>
+              <span className={`block h-5 w-5 translate-x-0.5 rounded-full bg-white transition-transform ${
+                lan?.enabled ? "translate-x-[22px]" : ""}`} />
+            </button>
+          </div>
+
+          {lanMsg && <div className="text-xs text-[var(--accent)]">{lanMsg}</div>}
+
+          {lan?.enabled && (
+            lan.urls.length ? (
+              <div className="flex flex-wrap items-center gap-5">
+                {lanQr && (
+                  <div className="rounded-2xl bg-white p-2.5 shadow-lg">
+                    <img src={lanQr} alt="手机配对二维码" width={200} height={200} />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1 text-xs leading-relaxed">
+                  <div className="mb-1 font-medium">手机配对三步：</div>
+                  <ol className="list-decimal space-y-1 pl-5 text-[var(--ink-dim)]">
+                    <li>手机连上和电脑相同的 WiFi，扫码（或输入地址）打开</li>
+                    <li>页面自动完成配对（令牌存手机，不上传任何服务器）</li>
+                    <li>浏览器菜单里「添加到主屏幕」，以后一点就开</li>
+                  </ol>
+                  <div className="mt-2 break-all rounded-lg bg-[color-mix(in_srgb,var(--ink)_6%,transparent)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink)]">
+                    {lan.urls[0]}
+                  </div>
+                  {lan.urls.length > 1 && (
+                    <div className="mt-1 text-[11px] text-[var(--ink-dim)]">
+                      其他网卡地址：{lan.urls.slice(1).join(" · ")}
+                    </div>
+                  )}
+                  <div className="mt-2 text-[11px] text-[var(--ink-dim)]">
+                    校外想连：在两端装 Tailscale（免费）后同样方式访问；
+                    想真正「安装」成 App（安卓 PWA 完整安装）也需要 Tailscale 的 HTTPS。
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-[var(--c-quiz)]">
+                已开启，但没找到局域网地址——检查电脑是否连着 WiFi/网线（重启应用后生效）
+              </div>
+            )
+          )}
+          <p className="text-[11px] leading-relaxed text-[var(--ink-dim)]">
+            安全：数据永远不经过任何云服务器，手机直连本机；API 需要配对令牌才放行，
+            局域网内他人扫不出也猜不到。关闭开关并重启后，端口对外完全封闭。
           </p>
         </div>
       </Section>

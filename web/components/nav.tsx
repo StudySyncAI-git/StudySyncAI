@@ -105,6 +105,33 @@ export function Nav() {
     <>
       <GlassGlow />
 
+      {/* 窄屏：底部标签栏（PWA 手机形态的主导航，四个高频页 + 抽屉补全） */}
+      <nav className="fixed inset-x-0 bottom-0 z-40 flex items-stretch justify-around border-t border-white/10 pb-[env(safe-area-inset-bottom)] md:hidden"
+        style={{ backgroundColor: "var(--bg-base)" }}
+        aria-label="底部导航">
+        {[
+          { href: "/", label: "主页", icon: "⌂" },
+          { href: "/center", label: "任务", icon: "✓" },
+          { href: "/focus", label: "专注", icon: "⏱" },
+          { href: "/tasks", label: "清单", icon: "▤" },
+        ].map((t) => {
+          const active = norm(path) === norm(t.href);
+          return (
+            <Link key={t.href} href={t.href}
+              className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] transition-colors ${
+                active ? "text-[var(--accent)]" : "text-[var(--ink-dim)]"}`}>
+              <span className="text-base leading-none">{t.icon}</span>
+              {t.label}
+            </Link>
+          );
+        })}
+        <button type="button" aria-label="打开导航菜单" onClick={() => setOpen(true)}
+          className="flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] text-[var(--ink-dim)]">
+          <span className="text-base leading-none">☰</span>
+          更多
+        </button>
+      </nav>
+
       {/* 桌面：固定侧栏 */}
       <aside className="sticky top-0 hidden h-screen w-56 shrink-0 p-4 md:block">
         <div className="glass-panel flex h-full flex-col rounded-3xl p-5">

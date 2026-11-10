@@ -44,8 +44,10 @@ async def lifespan(_: FastAPI):
         lock.release()
 
 
-app = FastAPI(title="StudySync AI", version="1.2.3", lifespan=lifespan)
+app = FastAPI(title="StudySync AI", version="1.2.4", lifespan=lifespan)
 app.include_router(router)
+from app.core.lan import install_lan_guard  # noqa: E402
+install_lan_guard(app)  # 非本机来源访问 /api/* 需配对令牌（本机不受影响）
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],

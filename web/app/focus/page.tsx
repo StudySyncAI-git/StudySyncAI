@@ -35,6 +35,12 @@ const clearSession = () => {
 };
 
 const p2 = (n: number) => String(n).padStart(2, "0");
+/* 记住上次选的目标（含自定义），下次进页自动套上——「自动设置目标时间」 */
+const TARGET_KEY = "focus:last-target";
+const loadLastTarget = (): number => {
+  const v = parseInt(localStorage.getItem(TARGET_KEY) || "", 10);
+  return Number.isFinite(v) && v >= 0 && v <= 1440 ? v : 0;
+};
 const fmtSec = (s: number) => s >= 3600
   ? `${Math.floor(s / 3600)}:${p2(Math.floor((s % 3600) / 60))}:${p2(s % 60)}`
   : `${p2(Math.floor(s / 60))}:${p2(s % 60)}`;
@@ -59,6 +65,7 @@ export default function Focus() {
   const [phase, setPhase] = useState<"idle" | "run" | "pause" | "save">("idle");
   const [sec, setSec] = useState(0);
   const [target, setTarget] = useState(0); // 0 = 自由计时
+  const [customT, setCustomT] = useState(""); // 自定义目标输入框内容
   const [startEpoch, setStartEpoch] = useState(0);
   const [saveCourse, setSaveCourse] = useState("");
   const [saveNote, setSaveNote] = useState("");
@@ -93,7 +100,7 @@ export default function Focus() {
   useEffect(() => {
     let s: SavedSession | null = null;
     try { s = JSON.parse(localStorage.getItem(SK) || "null") as SavedSession | null; } catch { /* 损坏当没有 */ }
-    if (!s || !s.start) return;
+    if (!s || !s.start) { setTarget(loadLastTarget()); return; } // 没有进行中的计时 → 套用上次目标
     const now = Date.now();
     const elapsed = Math.max(0,
       Math.floor(((s.running ? now : s.pausedAt || now) - s.start - s.pausedTotal) / 1000));
@@ -211,6 +218,20 @@ export default function Focus() {
 
   const pct = target > 0 ? Math.min(100, (sec / 60 / target) * 100) : 0;
 
+  /* 带记忆的目标设置：预设与自定义统一走这里，localStorage 存最近一次选择 */
+  const pickTarget = (m: number) => {
+    setTarget(m);
+    try { localStorage.setItem(TARGET_KEY, String(m)); } catch { /* 存不进就算了 */ }
+  };
+  const applyCustom = () => {
+    const m = parseInt(customT, 10);
+    if (!Number.isFinite(m) || m < 1 || m > 1440) {
+      setMsg({ kind: "err", text: "自定义目标需在 1~1440 分钟之间" });
+      return;
+    }
+    pickTarget(m);
+  };
+
   return (
     <div>
       <div className="mb-6 flex flex-wrap items-center gap-3">
@@ -299,23 +320,43 @@ export default function Focus() {
                   </div>
                 )}
 
-                <div className="mt-4 flex items-center justify-center gap-1.5">
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
                   <span className="text-[11px] text-[var(--ink-dim)]">目标</span>
                   {PRESETS.map((m) => (
-                    <button key={m} onClick={() => setTarget(m)} disabled={phase !== "idle"}
+                    <button key={m} onClick={() => pickTarget(m)} disabled={phase !== "idle"}
                       className={`rounded-lg px-2.5 py-1 text-xs transition-colors disabled:opacity-40 ${
                         target === m ? "bg-[var(--accent)]/22 text-[var(--ink)]"
                           : "text-[var(--ink-dim)] hover:bg-white/8"}`}>
                       {m} 分
                     </button>
                   ))}
-                  <button onClick={() => setTarget(0)} disabled={phase !== "idle"}
+                  <button onClick={() => pickTarget(0)} disabled={phase !== "idle"}
                     className={`rounded-lg px-2.5 py-1 text-xs transition-colors disabled:opacity-40 ${
                       target === 0 ? "bg-[var(--accent)]/22 text-[var(--ink)]"
                         : "text-[var(--ink-dim)] hover:bg-white/8"}`}>
                     自由
                   </button>
+                  {/* 自定义目标：输入分钟数回车或点「设」；选中后与预设一样进目标条 */}
+                  <span className="flex items-center gap-1">
+                    <input type="number" min={1} max={1440} value={customT}
+                      onChange={(e) => setCustomT(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyCustom(); } }}
+                      disabled={phase !== "idle"} placeholder="自定义"
+                      className="w-20 rounded-lg bg-white/8 px-2 py-1 text-xs tabular outline-none placeholder:text-[var(--ink-dim)] focus:bg-white/12 disabled:opacity-40" />
+                    <button onClick={applyCustom} disabled={phase !== "idle"}
+                      className={`rounded-lg px-2 py-1 text-xs transition-colors disabled:opacity-40 ${
+                        target > 0 && !PRESETS.includes(target)
+                          ? "bg-[var(--accent)]/22 text-[var(--ink)]"
+                          : "text-[var(--ink-dim)] hover:bg-white/8"}`}>
+                      设
+                    </button>
+                  </span>
                 </div>
+                {target > 0 && !PRESETS.includes(target) && phase === "idle" && (
+                  <div className="mt-1.5 text-center text-[11px] text-[var(--accent)]">
+                    本次目标 {target} 分钟（自定义）
+                  </div>
+                )}
 
                 <div className="mt-5">
                   {phase === "idle" && (
