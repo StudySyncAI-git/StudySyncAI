@@ -26,6 +26,12 @@ from app.models import Course, SourceTask, UserSetting
 
 log = logging.getLogger("sync.reminders")
 
+# 安装版是 windowed 程序（无控制台），subprocess 调 schtasks 这类控制台程序
+# 若不加 CREATE_NO_WINDOW，每次调用都会闪一个黑色命令行窗口——同步巡检
+# 每分钟跑、每任务注册 4 个档位，就是用户看到的「task.exe 弹窗刷屏」。
+# 非 Windows 平台无此标志，取 0 不影响。
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 def _fire_command(task_id: int, stage: str) -> str:
     """计划任务到点要执行的命令行。
@@ -160,7 +166,8 @@ def _job_name(task_id: int, stage: str) -> str:
 
 
 def _schtasks(*args: str) -> bool:
-    r = subprocess.run(["schtasks", *args], capture_output=True, text=True)
+    r = subprocess.run(["schtasks", *args], capture_output=True, text=True,
+                       creationflags=NO_WINDOW)
     return r.returncode == 0
 
 
@@ -210,8 +217,6 @@ def check_reminders(db: Session, sound: bool = True,  # noqa: ARG001 兼容旧�
         SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all()
     active_ids = set()
     for st in rows:
-        if st.provider == "manual" and False:
-            continue
         stats["checked"] += 1
         active_ids.add(st.id)
         try:

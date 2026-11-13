@@ -45,7 +45,15 @@ def ensure_token(db) -> str:
 
 
 def lan_ips() -> list[str]:
-    """本机局域网 IPv4（UDP 连接法拿默认路由网卡地址 + 主机名解析兜底）。"""
+    """本机可用的局域网 IPv4，按「真实网卡优先」排序。
+
+    坑（2026-11-13 实测）：UDP 连接法在开了代理 TUN 模式（Clash/mihomo）时
+    返回 198.18.x.x 的虚拟网关——扫进二维码手机必连不上。所以：
+    - 排除 127.* / 169.254.* / 198.18.*（链路本地、TUN fake-IP 段）
+    - 10.* 与 192.168.* 排最前（校园/家庭真实网卡）
+    - 100.64~127.*（Tailscale CGNAT 段）次之——地址稳定，值得展示
+    - 172.16~31.* 沉底（宿舍环境多半是 WSL/Hyper-V 虚拟网卡）
+    """
     ips: list[str] = []
     try:  # 不真发包，UDP connect 只是在本地选路由
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -56,16 +64,26 @@ def lan_ips() -> list[str]:
         pass
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = info[4][0]
-            if not ip.startswith("127."):
-                ips.append(ip)
+            ips.append(info[4][0])
     except OSError:
         pass
-    out: list[str] = []
-    for ip in ips:
-        if ip not in out and not ip.startswith("169.254."):  # 去重 + 排链路本地地址
-            out.append(ip)
-    return out
+
+    def rank(ip: str) -> int:
+        o = ip.split(".")
+        if ip.startswith("10."):
+            return 0
+        if ip.startswith("192.168."):
+            return 1
+        if o[0] == "100" and 64 <= int(o[1]) <= 127:
+            return 2  # Tailscale CGNAT 100.64/10
+        if ip.startswith("172."):
+            return 3
+        return 4
+
+    def usable(ip: str) -> bool:
+        return not ip.startswith(("127.", "169.254.", "198.18."))
+
+    return sorted({ip for ip in ips if usable(ip)}, key=rank)
 
 
 def pair_base_urls(port: int) -> list[str]:

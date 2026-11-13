@@ -410,16 +410,18 @@ def cmd_cleanup_tasks() -> int:
     """卸载钩子：注销所有 StudySyncRM_* 系统计划任务 + Run 自启键。"""
     import subprocess
 
+    from app.sync.reminders import NO_WINDOW
+
     cmd_autostart(False)
     try:
         r = subprocess.run(
             ["schtasks", "/Query", "/FO", "CSV", "/NH"],
-            capture_output=True, text=True)
+            capture_output=True, text=True, creationflags=NO_WINDOW)
         names = [ln.split('","')[0].strip('"\\')
                  for ln in r.stdout.splitlines() if "StudySyncRM_" in ln]
         for n in names:
             subprocess.run(["schtasks", "/Delete", "/F", "/TN", n],
-                           capture_output=True)
+                           capture_output=True, creationflags=NO_WINDOW)
         _out(f"[OK] 已清理 {len(names)} 个提醒计划任务")
     except Exception as e:  # noqa: BLE001
         _out(f"[WARN] 清理计划任务失败：{e}")
