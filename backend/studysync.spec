@@ -36,8 +36,8 @@ a = Analysis(
         "alembic", "watchfiles", "websockets", "h11.wsproto",
         "pytest", "_pytest", "mypy", "ruff",
         "tkinter", "unittest", "pydoc_data", "setuptools", "pip",
-        "PIL",           # 只在开发期图标脚本用，运行时不需要
         "numpy",         # pymupdf 里是可选依赖（图像处理才用）；纯文本提取不需要
+        # PIL 不再排除：V1.2.6 系统托盘（pystray）要它读图标
     ],
     noarchive=False,
 )

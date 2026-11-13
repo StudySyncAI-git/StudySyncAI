@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
 
@@ -93,7 +93,16 @@ def write_settings(body: dict) -> dict:
     return resp
 
 
-# ---------------- 手机互联（V1.2.4） ----------------
+# ---------------- 托盘/窗口（V1.2.6） ----------------
+
+@router.post("/system/show-window")
+def show_window(request: Request) -> dict:
+    """二次双击 exe：唤起已在后台运行的实例的主窗口（仅限本机调用）。"""
+    host = (request.client.host if request.client else "") or ""
+    if host not in {"127.0.0.1", "::1", "testclient"}:
+        return {"ok": False, "error": "仅限本机"}
+    from app.core import tray
+    return {"ok": tray.request_show()}
 
 @router.get("/system/lan-info")
 def lan_info() -> dict:

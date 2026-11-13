@@ -276,7 +276,10 @@ def cmd_migrate_from(src: str, force: bool = False) -> int:
 
 
 def cmd_gui() -> int:
-    """安装版双击入口：独立桌面窗口（pywebview/WebView2），关窗即退出。"""
+    """安装版双击入口：独立桌面窗口（pywebview/WebView2）。
+
+    V1.2.6 起关窗默认驻后台（托盘），托盘菜单「退出」才是真正退出。
+    """
     import threading
     import time
 
@@ -295,8 +298,16 @@ def cmd_gui() -> int:
         return False
 
     if _port_alive("127.0.0.1", s.port):
-        _open_desktop_window(url)  # 已有实例：只开窗口（窗口关不影响后台服务）
-        return 0
+        # 已有实例：优先唤起它的窗口（V1.2.6），失败再开独立浏览窗口
+        try:
+            import urllib.request
+            urllib.request.urlopen(urllib.request.Request(
+                f"http://127.0.0.1:{s.port}/api/system/show-window", method="POST"),
+                timeout=3)
+            return 0
+        except Exception:  # noqa: BLE001
+            _open_desktop_window(url)
+            return 0
 
     try:
         import webview  # noqa: F401  探测
@@ -307,14 +318,54 @@ def cmd_gui() -> int:
     if has_webview:
         import uvicorn
 
+        from app.core import tray
+
         config = uvicorn.Config("app.main:app", host=s.host, port=s.port,
                                 log_level=s.log_level.lower())
         server = uvicorn.Server(config)
         threading.Thread(target=server.run, daemon=True).start()
         if not _wait_ready():
             _out(f"[WARN] 服务未就绪，可手动访问 {url}")
-        _open_desktop_window(url)           # 阻塞到窗口关闭（GUI 须主线程）
-        server.should_exit = True           # 关窗 = 程序退出（提醒仍由系统计划任务保证）
+
+        def _on_closing() -> bool:
+            """关窗 → 隐藏驻后台（托盘「退出」时放行真关闭）。
+
+            签名必须零参：pywebview 按参数签名分发——零参直接调用；
+            带参会走 func(*args) 分支抛 TypeError 被吞，Cancel 永远不设
+            （V1.2.6 首版实测关窗仍退出，就是这个坑）。
+            """
+            if tray.window_ref["quitting"]:
+                return True
+            try:
+                window.hide()
+            except Exception:  # noqa: BLE001
+                return True  # 隐藏都失败就放行退出，别把用户锁死
+            tray.notify_hidden(icon)
+            return False  # False = 取消关闭
+
+        def _on_quit() -> None:
+            server.should_exit = True
+            try:
+                window.destroy()  # 让 webview.start() 返回、主线程退出
+            except Exception:  # noqa: BLE001
+                pass
+
+        window = webview.create_window("StudySync AI", url, width=1280, height=860,
+                                       min_size=(980, 640))
+        window.events.closing += _on_closing
+        tray.window_ref["w"] = window
+        icon = tray.start_tray(_on_quit)   # 无 pystray 时 None：退回关窗即退出
+        if icon is None:
+            window.events.closing -= _on_closing  # 没有托盘就不能拦截关闭，否则没法退出
+
+        webview.start()                     # 阻塞到窗口真正关闭（GUI 须主线程）
+        tray.window_ref["quitting"] = True
+        if icon is not None:
+            try:
+                icon.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        server.should_exit = True
         time.sleep(1)
         return 0
 
