@@ -112,6 +112,50 @@ def enrich_notice(task: CanonicalTask, llm, settings: Settings):
     return task, a, v
 
 
+def exam_pending_whitelist(db: Session, engine, all_tasks: list[CanonicalTask]) -> int:
+    """考试未交白名单（V1.2.7，用户规则）：开考后、窗口未结束的考试型任务
+    若不在考试列表的任何一行 → 已交卷。
+
+    背景（2026-11-15 第三章章测案例）：交卷且批阅完的考试会从门户所有
+    视图出列（未交/已完成/全部都不含），「窗口内却不在列表」只剩「已交」
+    一种解释。刚发布未开考的通知源考试不处理（门户可能还没上架）；
+    窗口已过的交给过期传播。返回标记条数。
+    """
+    from json import loads as _loads
+    from datetime import datetime as _dt, timezone as _tz
+    examlist_titles = {_norm_title(t.title) for t in all_tasks
+                       if t.provider_item_id.startswith("examlist:")}
+    now = _dt.now(_tz.utc)
+
+    def _iso(v):
+        try:
+            d = _dt.fromisoformat(v)
+            return d if d.tzinfo else d.replace(tzinfo=_tz.utc)
+        except (ValueError, TypeError):
+            return None
+
+    n = 0
+    for st in db.scalars(select(SourceTask).where(
+            SourceTask.provider == "chaoxing",
+            SourceTask.status.in_(["synced", "recorded"]),
+            SourceTask.item_type.in_(["exam", "quiz"]))).all():
+        if _norm_title(st.title) in examlist_titles:
+            continue
+        try:
+            data = _loads(st.raw_json or "{}")
+        except ValueError:
+            continue
+        start = _iso(data.get("exam_start_at"))
+        end = _iso(data.get("exam_end_at") or data.get("due_at"))
+        if start is None or end is None or not (start <= now < end):
+            continue  # 未开考（门户可能没上架）/ 已结束（过期传播管）
+        engine.mark_submitted(st)
+        n += 1
+        log.info("[skipped] 未交白名单：%s 已提交，待办自动完成（窗口内不在未交列表）",
+                 st.title)
+    return n
+
+
 def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
               llm=None) -> dict:
     # 生效配置 = .env + 设置页覆盖（AI 开关/模型/频率等界面改动即刻作用）
@@ -229,6 +273,10 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                 r2 = engine.mark_submitted(st)
                 stats["submitted"] = stats.get("submitted", 0) + 1
             log.info("[%s] 考试列表消失检测：%s %s", r2.action, st.title, r2.detail)
+
+        # 考试未交白名单（V1.2.7，用户规则）：窗口内却不在考试列表 → 已交卷
+        stats["submitted"] = stats.get("submitted", 0) + exam_pending_whitelist(
+            db, engine, all_tasks)
 
         # 提交状态处理（FR-3.11）：「已交」标注按 课程+标题 传播到活跃任务
         # （可能是被去重保留的通知源任务）；手机作业列表/考试列表都走此通道

@@ -66,7 +66,16 @@ def row_to_task(row: list[str]) -> CanonicalTask | None:
 
 
 def fetch_exams(http: ChaoxingHTTP) -> list[CanonicalTask]:
-    r = http.get(URL_EXAMLIST)
+    """考试列表（V1.2.7：改 POST 表单，status=-1 拉全部状态）。
+
+    踩坑（2026-11-15 实测）：GET 裸访问只回「未交」筛选下的空表——
+    页面是 POST #formdata 表单驱动（status/-1=全部 1=未交 3=已完成 4=待批阅）。
+    交卷且批阅完的考试会从所有视图出列（连「全部」都不含），
+    「窗口内却不在列表」= 已交的推断见 pipeline 的未交白名单检测。
+    """
+    r = http.post(URL_EXAMLIST, data={
+        "status": "-1", "clientexam": "-1", "sw": "",
+        "start": "0", "nohead": "0", "fid": ""})
     tasks = [t for t in (row_to_task(row) for row in parse_exam_rows(r.text)) if t]
     log.info("考试列表：%d 条", len(tasks))
     return tasks

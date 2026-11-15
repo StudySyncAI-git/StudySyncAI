@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -36,6 +37,21 @@ RETRY_BACKOFF_MIN = [1, 5, 15, 60, 360]
 def content_hash(t: CanonicalTask) -> str:
     blob = json.dumps(t.semantic_dict(), ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _norm_course_family(name: str) -> str:
+    """课程名族归一：同一门课在系统里常有双行（如「高等数学(1)」与
+    「2026级高等数学（1）过程考核」——课程列表源与通知挂靠各认各的名）。
+    归一规则：全角括号→半角、去空格、去「20XX级」前缀、去「过程考核」。
+    括号内学期序号保留（高数(1)/(2) 是不同门课，不能并入同族）。
+    """
+    s = name.translate(str.maketrans("（）", "()")).replace(" ", "")
+    s = re.sub(r"^\d{4}级", "", s)
+    return s.replace("过程考核", "")
+
+
+def course_family(a: str, b: str) -> bool:
+    return bool(a) and bool(b) and _norm_course_family(a) == _norm_course_family(b)
 
 
 def compute_reminder(item_type: str, due_at: datetime) -> datetime:
@@ -133,10 +149,20 @@ class SyncEngine:
         course_row = self.upsert_course(course)
         st = self._upsert_source_task(course_row.id, task)
 
+        # 已提交（FR-3.11 / V1.2.7 广播）：手机作业列表是提交状态的权威源。
+        # 必须放在跨源去重之前——弱源让位的 return 短路会把提交状态一起埋掉
+        # （用户报「学习通已提交、待办仍挂着」的根因）；且同名任务常散在
+        # 双课程行/双数据源（通知源+手机源），只标自己一条，用户界面上
+        # 挂着的那条（幸存者）依然不动——要向同课程名族的孪生广播。
+        if task.raw_payload.get("submitted"):
+            return self._submitted_broadcast(st, task, course_row.name)
+
         # 跨源去重（FR-3.6 最小实现）：通知源与考试列表源可能描述同一考试
-        # （同课程+同标题）。确定性规则：examlist（弱源，无课程信息）永远让位；
-        # 两个同强源同标题 → 先到者胜（新来的让位，对应老师重发场景）。
+        # （同课程+同标题）。确定性规则：examlist/mwork（弱源，无课程信息）
+        # 永远让位；两个同强源同标题 → 先到者胜（新来的让位，对应老师重发）。
         # V0.4 升级为模糊判重（时间窗重叠度）。
+        # V1.2.7：弱源没有课程信息、课程挂靠有歧义（同名双课程行），
+        # 同名任务在课程名族的另一行也存在时同样算重复。
         # 手动任务豁免：用户自建（含重复任务的下一轮）同名同课程是合法的
         # 不同实例，不做跨源去重。
         if task.provider != "manual" and task.item_type in ("homework", "exam", "quiz"):
@@ -147,8 +173,20 @@ class SyncEngine:
                 SourceTask.provider_item_id != task.provider_item_id,
                 SourceTask.status != "superseded",
                 SourceTask.id != st.id)).scalar_one_or_none()
+            if dup is None and task.provider_item_id.startswith(("work:", "mwork:", "examlist:")):
+                fam_ids = [c.id for c in self.db.scalars(select(Course)).all()
+                           if c.id != course_row.id
+                           and course_family(c.name, course_row.name)]
+                if fam_ids:
+                    dup = self.db.execute(select(SourceTask).where(
+                        SourceTask.course_id.in_(fam_ids),
+                        SourceTask.title == task.title,
+                        SourceTask.item_type.in_(["homework", "exam", "quiz"]),
+                        SourceTask.provider_item_id != task.provider_item_id,
+                        SourceTask.status != "superseded",
+                        SourceTask.id != st.id)).scalar_one_or_none()
             if dup is not None:
-                weak = ("examlist:", "mwork:")  # 弱源：无发布信息的数据源
+                weak = ("examlist:", "mwork:", "work:")  # 弱源：无发布信息的数据源
                 i_am_weak = task.provider_item_id.startswith(weak)
                 dup_is_weak = dup.provider_item_id.startswith(weak)
                 if i_am_weak or not dup_is_weak:
@@ -172,12 +210,6 @@ class SyncEngine:
 
         mapping = self.db.execute(
             select(TodoTask).where(TodoTask.source_task_id == st.id)).scalar_one_or_none()
-
-        # 已提交过滤（FR-3.11）：provider 标记 submitted 的任务不建待办
-        if task.raw_payload.get("submitted") and mapping is None:
-            st.status = "submitted"
-            self.db.commit()
-            return SyncResult("skipped", st.id, "已提交，不建待办")
 
         # 已截止过滤（先筛再上待办）：过期任务不新建；已建的自动完成。
         # 考试/测验用考试结束时间判断（开考后窗口未关不算过期）。
@@ -419,6 +451,61 @@ class SyncEngine:
         self.db.commit()
         log.info("submitted: %s（待办自动完成）", st.title)
         return SyncResult("skipped", st.id, "已提交，待办自动完成")
+
+    def _submitted_broadcast(self, st: SourceTask, task: CanonicalTask,
+                             course_name: str) -> SyncResult:
+        """「已提交」广播（V1.2.7）：标记自己 + 课程名族下的同名孪生。
+
+        场景：同一份作业/考试在库里常有多个孪生行——
+          · 双课程行（「高等数学(1)」vs「2026级高等数学（1）过程考核」）
+          · 双数据源（通知源 hex 行 vs 列表源 examlist:/work: 行）
+          · 类型还不一定一致（通知判 exam、考试列表判 quiz 的章测）
+        只标来源行自己一条，界面上挂着的幸存者永远不动——用户报的
+        「3-1、3-4 都提交了怎么还在」「第三章章测还在」就是它。
+
+        匹配：同名 + 类型∈(作业/考试/测验) + 课程名族相同。
+        家族锚点：st 的课程名 + raw_payload.courseName（作业列表行内嵌）。
+        锚点全空（考试列表挂在「通知中心」伪课程、无课程名）时，若
+        未匹配的活跃同名任务只涉及一个课程族 → 唯一族兜底（防同名
+        跨课误伤：线代也有「第三章章测」时就不猜了）。手动任务豁免。
+        """
+        self.mark_submitted(st)
+        siblings = self.db.scalars(select(SourceTask).where(
+            SourceTask.title == task.title,
+            SourceTask.item_type.in_(["homework", "exam", "quiz"]),
+            SourceTask.id != st.id,
+            SourceTask.provider != "manual",
+            SourceTask.status.in_(("synced", "queued", "recorded", "retry_exhausted",
+                                   "manual_required", "parse_failed", "discovered")),
+        )).all()
+        anchors = [course_name]
+        cn = str((task.raw_payload or {}).get("courseName") or "").strip()
+        if cn:
+            anchors.append(cn)
+        anchored = any(a and "通知中心" not in a for a in anchors)
+        n = 0
+        unmatched: list[tuple[SourceTask, str]] = []
+        for sib in siblings:
+            c = self.db.get(Course, sib.course_id)
+            if c is None:
+                continue
+            if anchored:
+                if any(course_family(c.name, a) for a in anchors):
+                    self.mark_submitted(sib)
+                    n += 1
+                continue
+            unmatched.append((sib, c.name))  # 无锚点：先收集待兜底
+        if not anchored and unmatched:
+            fams = {_norm_course_family(name) for _, name in unmatched}
+            if len(fams) == 1:  # 唯一族才兜底，两个不同课程都有同名 → 不猜
+                for sib, _ in unmatched:
+                    self.mark_submitted(sib)
+                    n += 1
+        if n:
+            log.info("submitted 广播：%s 联动 %d 条同族孪生", task.title, n)
+        return SyncResult("skipped", st.id,
+                          f"已提交，待办自动完成（联动 {n} 条同名任务）" if n
+                          else "已提交，待办自动完成")
 
     # ---------------- 失败重试 ----------------
 
