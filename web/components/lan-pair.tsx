@@ -1,0 +1,65 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { api } from "@/lib/api";
+
+export interface LanInfo {
+  enabled: boolean;
+  token: string;
+  port: number;
+  urls: string[];
+}
+
+/** 手机互联配对信息 + 二维码（V1.2.4 设置页逻辑抽公共 hook，V1.3 首页复用）。
+    qr 为 220px 的 dataURL——展示端用 img 宽高自由缩小。 */
+export function useLanPair() {
+  const [info, setInfo] = useState<LanInfo | null>(null);
+  const [qr, setQr] = useState("");
+
+  const reload = useCallback(() => {
+    api<LanInfo>("/system/lan-info").then(async (d) => {
+      setInfo(d);
+      setQr("");
+      if (d.enabled && d.urls.length && d.token) {
+        const QRCode = (await import("qrcode")).default;
+        setQr(await QRCode.toDataURL(`${d.urls[0]}/#pair=${d.token}`,
+          { width: 220, margin: 1 }));
+      }
+    }).catch(() => {});
+  }, []);
+  useEffect(() => { reload(); }, [reload]);
+
+  return { info, qr, reload };
+}
+
+/** 首页缩小版配对二维码（V1.3）：放在「立即采集 / 添加任务」上方。
+    未开启时降级为一行引导文案；加载失败静默不占位。 */
+export function PairQrMini() {
+  const { info, qr } = useLanPair();
+  if (!info) return null;
+  if (!info.enabled) {
+    return (
+      <a href="/settings"
+        className="rounded-lg px-2 py-1 text-[11px] text-[var(--ink-dim)] transition-colors hover:bg-white/6 hover:text-[var(--ink)]">
+        📱 手机互联未开启——设置页开启后，手机扫码即可接入同一账户
+      </a>
+    );
+  }
+  return (
+    <div className="flex items-center gap-3">
+      <div className="max-w-44 text-right text-[11px] leading-relaxed text-[var(--ink-dim)]">
+        <div className="text-xs font-medium text-[var(--ink)]">📱 手机互联</div>
+        手机扫码接入同一账户——任务、专注多端实时同步，
+        浏览器里「添加到主屏幕」就像 App 一样用
+      </div>
+      <a href="/settings" title="手机扫码配对（更多选项在设置页）"
+        className="block shrink-0 rounded-xl bg-white p-1.5 shadow-md transition-transform hover:scale-105">
+        {qr ? (
+          <img src={qr} alt="手机配对二维码" width={76} height={76} />
+        ) : (
+          <div className="h-[76px] w-[76px] animate-pulse rounded-lg bg-black/10" />
+        )}
+      </a>
+    </div>
+  );
+}

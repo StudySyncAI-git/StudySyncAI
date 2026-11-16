@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, fmtDue, post } from "@/lib/api";
 import { Btn, CheckCircle, Section, StatusPill, TypeBadge } from "@/components/ui";
 import { AddTaskButton } from "@/components/add-task";
+import { PairQrMini } from "@/components/lan-pair";
 
 interface DoneItem {
   id: number; title: string; item_type: string; status: string; course: string;
@@ -170,19 +171,23 @@ export default function Dashboard() {
               </div>
             ))}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <form onSubmit={(e) => { e.preventDefault(); goSearch(); }}
-              className="flex items-center gap-2 rounded-xl bg-[color-mix(in_srgb,var(--ink)_8%,transparent)] px-3 py-1.5 transition-colors focus-within:bg-[color-mix(in_srgb,var(--ink)_14%,transparent)] focus-within:shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.35)]">
-              <span className="text-xs opacity-50">🔍</span>
-              <input value={q} onChange={(e) => setQ(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); goSearch(); } }}
-                placeholder="搜索任务…"
-                className="w-24 bg-transparent text-xs outline-none placeholder:text-[var(--ink-dim)] sm:w-36" />
-            </form>
-            <AddTaskButton onDone={load} />
-            <Btn tone="primary" onClick={poll} disabled={busy}>
-              {busy ? "采集中…" : "立即采集一轮"}
-            </Btn>
+          <div className="flex flex-col items-end gap-3">
+            {/* V1.3：手机互联缩小版二维码，压在「添加任务 / 立即采集」上方 */}
+            <PairQrMini />
+            <div className="flex flex-wrap items-center gap-2">
+              <form onSubmit={(e) => { e.preventDefault(); goSearch(); }}
+                className="flex items-center gap-2 rounded-xl bg-[color-mix(in_srgb,var(--ink)_8%,transparent)] px-3 py-1.5 transition-colors focus-within:bg-[color-mix(in_srgb,var(--ink)_14%,transparent)] focus-within:shadow-[inset_0_0_0_1px_rgba(var(--accent-rgb),.35)]">
+                <span className="text-xs opacity-50">🔍</span>
+                <input value={q} onChange={(e) => setQ(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); goSearch(); } }}
+                  placeholder="搜索任务…"
+                  className="w-24 bg-transparent text-xs outline-none placeholder:text-[var(--ink-dim)] sm:w-36" />
+              </form>
+              <AddTaskButton onDone={load} />
+              <Btn tone="primary" onClick={poll} disabled={busy}>
+                {busy ? "采集中…" : "立即采集一轮"}
+              </Btn>
+            </div>
           </div>
         </div>
       </div>

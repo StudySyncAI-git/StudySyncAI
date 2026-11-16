@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, post, put } from "@/lib/api";
 import { Btn, Section } from "@/components/ui";
+import { useLanPair } from "@/components/lan-pair";
 import { fmtClock, themeApi, THEME_EVENT, type ThemeId, type ThemeMode } from "@/lib/theme";
 
 interface SettingsResp {
@@ -60,22 +61,9 @@ export default function Settings() {
     path: "", last_export: "", cells: 0, has_page: false, busy: false,
   });
   const [blogMsg, setBlogMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [lan, setLan] = useState<{ enabled: boolean; token: string; port: number; urls: string[] } | null>(null);
-  const [lanQr, setLanQr] = useState("");
   const [lanMsg, setLanMsg] = useState("");
-
-  const loadLan = () => {
-    api<{ enabled: boolean; token: string; port: number; urls: string[] }>(
-      "/system/lan-info").then(async (d) => {
-      setLan(d);
-      setLanQr("");
-      if (d.enabled && d.urls.length && d.token) {
-        const pairUrl = `${d.urls[0]}/#pair=${d.token}`;
-        const QRCode = (await import("qrcode")).default;
-        setLanQr(await QRCode.toDataURL(pairUrl, { width: 220, margin: 1 }));
-      }
-    }).catch(() => {});
-  };
+  // 手机互联（V1.3 抽成公共 hook，首页缩小版二维码共用同一数据源）
+  const { info: lan, qr: lanQr, reload: loadLan } = useLanPair();
 
   const toggleLan = async () => {
     if (!lan) return;

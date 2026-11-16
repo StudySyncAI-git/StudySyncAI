@@ -3,7 +3,7 @@
    - /api/* 一律走网络、绝不缓存（数据必须实时；离线就让它失败，前端有重试 UI）
    - 静态资源 stale-while-revalidate：先给缓存的壳（秒开），后台悄悄更新下一版
    版本号 bump（CACHE 前缀）= 强制换缓存。 */
-const CACHE = "studysync-v124";
+const CACHE = "studysync-v13";  // 发版必改：改名 = 强制换掉所有旧缓存（V1.2.5~1.2.7 漏 bump，老用户一直被 v124 旧壳伺候）
 const SHELL = ["/", "/center/", "/tasks/", "/focus/", "/manifest.webmanifest", "/theme-boot.js"];
 
 self.addEventListener("install", (e) => {
