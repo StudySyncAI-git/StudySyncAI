@@ -174,6 +174,7 @@ def dashboard() -> dict:
             "status": t.status,
             "course": (db.get(Course, t.course_id).name if t.course_id else ""),
             "due_at": (json.loads(t.raw_json or "{}").get("due_at") if t.raw_json else None),
+            "url": (json.loads(t.raw_json or "{}").get("url") if t.raw_json else None),
         } for t in upcoming[:12]],
         "recent_done": [{
             "id": t.id, "title": t.title, "item_type": t.item_type,
@@ -359,6 +360,72 @@ def trigger_poll() -> dict:
 
 
 # ---------------- 课程 ----------------
+
+# ---------------- 课程进度看板（V1.4，只读） ----------------
+
+@router.get("/progress/courses")
+def progress_courses() -> dict:
+    """每门课的进度概览：作业提交率（all-task 实时）+ 未交考试 + 缓存的章节扫描。
+
+    作业/考试两个实时统计各花 1 个只读请求；章节任务点统计要逐知识点扫描
+    （约 1 分钟/课），由 POST /progress/scan/{id} 按需触发并缓存。
+    """
+    from app.providers.chaoxing.client import ChaoxingHTTP
+    from app.providers.chaoxing.exams import fetch_exams
+    from app.providers.chaoxing.homework import fetch_homework_status
+    from app.providers.chaoxing.progress import load_scan
+
+    db = make_session()
+    http = ChaoxingHTTP()
+    try:
+        hw = fetch_homework_status(http)      # 1 请求：全部作业+提交状态
+    except Exception:                         # noqa: BLE001  会话过期等：看板降级
+        hw = []
+    try:
+        exams = fetch_exams(http)             # 1 请求：考试列表
+    except Exception:                         # noqa: BLE001
+        exams = []
+
+    # 作业按真课程 ID 分组（all-task 带 courseId/classId，能精确挂课）
+    hw_by_course: dict[str, dict] = {}
+    for t in hw:
+        key = f"{t.provider_course_id}|{t.clazz_id}"
+        g = hw_by_course.setdefault(key, {"submitted": 0, "pending": 0})
+        g["submitted" if t.raw_payload.get("submitted") else "pending"] += 1
+    exams_pending = sum(1 for t in exams if not t.raw_payload.get("submitted"))
+
+    out = []
+    for c in db.scalars(select(Course).where(
+            Course.provider == "chaoxing",
+            # autoescape 必须：不带它 "_" 会被当成 LIKE 单字符通配符，
+            # "_%" 匹配一切非空字符串 → 取反后一门课都剩不下
+            ~Course.provider_course_id.startswith("_", autoescape=True))).all():
+        out.append({
+            "id": c.id, "name": c.name, "teacher": c.teacher,
+            "homework": hw_by_course.get(f"{c.provider_course_id}|{c.clazz_id}",
+                                         {"submitted": 0, "pending": 0}),
+            "scan": load_scan(db, c.id),
+        })
+    return {"courses": out, "exams_pending": exams_pending}
+
+
+@router.post("/progress/scan/{course_id}")
+def progress_scan(course_id: int) -> dict:
+    """按课扫描章节任务点统计（约 1 分钟，前端需提示耗时）。"""
+    from app.providers.chaoxing.client import ChaoxingHTTP
+    from app.providers.chaoxing.progress import load_scan, save_scan, scan_course
+
+    db = make_session()
+    c = db.get(Course, course_id)
+    if c is None:
+        return {"error": "课程不存在"}
+    try:
+        result = scan_course(ChaoxingHTTP(), c)
+        save_scan(db, c.id, result)
+        return {"ok": True, "scan": result}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)[:200]}
+
 
 @router.get("/courses")
 def list_courses() -> list[dict]:

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { PairQrZoom } from "@/components/lan-pair-zoom";
 
 export interface LanInfo {
   enabled: boolean;
@@ -33,9 +34,11 @@ export function useLanPair() {
 }
 
 /** 首页缩小版配对二维码（V1.3）：放在「立即采集 / 添加任务」上方。
+    V1.4：点击二维码放大成弹层（原跳设置页改为弹层内「更多选项」）。
     未开启时降级为一行引导文案；加载失败静默不占位。 */
 export function PairQrMini() {
   const { info, qr } = useLanPair();
+  const [zoom, setZoom] = useState(false);
   if (!info) return null;
   if (!info.enabled) {
     return (
@@ -49,17 +52,19 @@ export function PairQrMini() {
     <div className="flex items-center gap-3">
       <div className="max-w-44 text-right text-[11px] leading-relaxed text-[var(--ink-dim)]">
         <div className="text-xs font-medium text-[var(--ink)]">📱 手机互联</div>
-        手机扫码接入同一账户——任务、专注多端实时同步，
-        浏览器里「添加到主屏幕」就像 App 一样用
+        手机扫码接入同一账户——任务、专注多端实时同步
+        （点击二维码放大）
       </div>
-      <a href="/settings" title="手机扫码配对（更多选项在设置页）"
-        className="block shrink-0 rounded-xl bg-white p-1.5 shadow-md transition-transform hover:scale-105">
+      <button type="button" onClick={() => setZoom(true)}
+        title="点击放大二维码"
+        className="block shrink-0 cursor-zoom-in rounded-xl bg-white p-1.5 shadow-md transition-transform hover:scale-105">
         {qr ? (
           <img src={qr} alt="手机配对二维码" width={76} height={76} />
         ) : (
           <div className="h-[76px] w-[76px] animate-pulse rounded-lg bg-black/10" />
         )}
-      </a>
+      </button>
+      {zoom && <PairQrZoom qr={qr} onClose={() => setZoom(false)} />}
     </div>
   );
 }

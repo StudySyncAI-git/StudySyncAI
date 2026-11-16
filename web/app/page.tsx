@@ -19,7 +19,7 @@ interface Dash {
   manual_queue: number;
   by_status: Record<string, number>;
   recent_synced: { id: number; title: string; item_type: string; status: string;
-    course: string; due_at: string | null }[];
+    course: string; due_at: string | null; url: string | null }[];
   recent_done?: DoneItem[];
   recent_deleted?: DoneItem[];
   last_sync_at: string | null;
@@ -215,7 +215,14 @@ export default function Dashboard() {
                 <span className={`min-w-0 flex-1 truncate text-sm ${done ? "line-through opacity-50" : ""}`}>
                   <span className="text-[var(--ink-dim)]">{t.course}</span>
                   <span className="mx-2 opacity-40">·</span>
-                  {t.title}
+                  {/* V1.4：任务名直通学习通详情页（有链接才可点，如作业 all-task 的直达链接） */}
+                  {t.url ? (
+                    <a href={t.url} target="_blank" rel="noreferrer"
+                      title="在学习通打开"
+                      className="transition-colors hover:text-[var(--accent)] hover:underline">
+                      {t.title} <span className="text-[10px] opacity-60">↗</span>
+                    </a>
+                  ) : t.title}
                 </span>
                 <span className="tabular hidden w-44 text-right text-xs text-[var(--ink-dim)] sm:block">
                   {fmtDue(t.due_at)}
