@@ -9,8 +9,10 @@
     按截止排序，覆盖全部未提交 + 近期历史，够用；再往前的旧作业无意义
   - 旧源 work/stu-work（H5 聚合页）解析脆、无课程 ID，已弃用
 
-链接稳定性：enc/answerId 每次提交会变，而 url 参与 content_hash——
-只保留 courseId/classId/cpi/workId 拼稳定链接，避免每轮 hash 漂移。
+链接说明（V1.4.2 修正）：直接用 data 属性里的完整链接（含 enc/answerId）。
+曾为 content_hash 稳定剥掉 enc——但打开作业页必须要 enc（无权限报错），
+且实测 enc/answerId 对同一 work 是稳定的（跨日多轮拉取一致），不存在
+hash 漂移问题。
 """
 from __future__ import annotations
 
@@ -48,14 +50,6 @@ def _clean_course(raw: str) -> str:
     return s.translate(str.maketrans("（）", "()"))
 
 
-def _stable_link(data_url: str, q: dict[str, str]) -> str:
-    """data 链接去掉易变参数（enc/answerId），保留身份参数。"""
-    keep = [(k, v) for k, v in q.items() if k in ("courseId", "classId", "cpi", "workId")]
-    qs = "&".join(f"{k}={v}" for k, v in keep)
-    base = urlsplit(data_url)
-    return f"https://mooc1-api.chaoxing.com{base.path}?{qs}"
-
-
 def fetch_homework_status(http: ChaoxingHTTP) -> list[CanonicalTask]:
     r = http.get(URL_ALL_TASK, headers={"User-Agent": MOBILE_UA})
     items: list[CanonicalTask] = []
@@ -88,7 +82,7 @@ def fetch_homework_status(http: ChaoxingHTTP) -> list[CanonicalTask]:
             item_type="homework", provider_item_id=f"work:{work_id}",
             title=name[:60],
             description=f"作业列表 · {state}",
-            url=_stable_link(m_url.group(1), q),
+            url=m_url.group(1),
             due_at=due, importance="normal",
             raw_payload={"submitted": submitted, "submit_state": state,
                          "courseName": _clean_course(m_course.group(1)) if m_course else "",

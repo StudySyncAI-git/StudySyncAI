@@ -44,7 +44,7 @@ async def lifespan(_: FastAPI):
         lock.release()
 
 
-app = FastAPI(title="StudySync AI", version="1.4.1", lifespan=lifespan)
+app = FastAPI(title="StudySync AI", version="1.4.3", lifespan=lifespan)
 app.include_router(router)
 from app.core.lan import install_lan_guard  # noqa: E402
 install_lan_guard(app)  # 非本机来源访问 /api/* 需配对令牌（本机不受影响）

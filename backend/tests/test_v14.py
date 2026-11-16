@@ -88,7 +88,7 @@ def test_url_transferred_to_winner_on_dedup(db, fake_graph):
         provider="chaoxing", provider_course_id="c1", clazz_id="z1",
         item_type="homework", provider_item_id="work:123",
         title="3-9作业", due_at=due,
-        url="https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?courseId=c1",
+        url="https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?courseId=c1&enc=ABCD1234",
         raw_payload={"submitted": False, "submit_state": "未提交"})
 
     engine = SyncEngine(db, fake_graph, "")
@@ -99,3 +99,78 @@ def test_url_transferred_to_winner_on_dedup(db, fake_graph):
     winner = db.scalars(sel(SourceTask).where(
         SourceTask.provider_item_id == "HEX1")).one()
     assert "courseId=c1" in (json.loads(winner.raw_json).get("url") or "")
+
+
+# ---------------- V1.4.2 清退僵尸 mwork 行 + 补链 ----------------
+
+def test_retire_legacy_mwork_supersedes_when_twin_exists(db, fake_graph):
+    from app.sync.engine import SyncEngine
+    from app.sync.pipeline import retire_legacy_mwork
+    from app.models import Course as CM, SourceTask, TodoTask
+
+    engine = SyncEngine(db, fake_graph, "")
+    ca = CM(provider="chaoxing", provider_course_id="cA", clazz_id="z",
+            name="高等数学(1)")
+    cb = CM(provider="chaoxing", provider_course_id="cB", clazz_id="y",
+            name="2026级高等数学（1）过程考核")
+    db.add_all([ca, cb])
+    db.commit()
+    real = SourceTask(provider="chaoxing", course_id=ca.id, item_type="homework",
+                      provider_item_id="HEX1", title="第N章作业", status="synced",
+                      raw_json="{}", content_hash="h1")
+    zombie = SourceTask(provider="chaoxing", course_id=cb.id, item_type="homework",
+                        provider_item_id="mwork:dead", title="第N章作业",
+                        status="synced", raw_json="{}", content_hash="h2")
+    lone = SourceTask(provider="chaoxing", course_id=cb.id, item_type="homework",
+                      provider_item_id="mwork:lone", title="独行任务",
+                      status="synced", raw_json="{}", content_hash="h3")
+    db.add_all([real, zombie, lone])
+    db.commit()
+    db.add(TodoTask(source_task_id=zombie.id, ms_list_id="l", ms_task_id="t1",
+                    status="active", remote_status="active", last_synced_hash="h2"))
+    db.commit()
+
+    from sqlalchemy import select
+    n = retire_legacy_mwork(db, engine)
+    db.refresh(zombie); db.refresh(lone)
+    assert n == 1
+    assert zombie.status == "superseded"   # 有孪生 → 让位（映射迁给孪生）
+    assert lone.status == "synced"         # 独行 → 保留
+    m = db.scalars(select(TodoTask)).one()
+    assert m.source_task_id == real.id
+
+
+def test_propagate_task_urls_to_family_twins(db):
+    from datetime import datetime, timedelta, timezone as tz
+    from app.sync.pipeline import propagate_task_urls
+    from app.models import Course as CM, SourceTask
+    from app.schemas.canonical import CanonicalCourse, CanonicalTask
+
+    ca = CM(provider="chaoxing", provider_course_id="cA", clazz_id="z",
+            name="高等数学(1)")
+    cb = CM(provider="chaoxing", provider_course_id="cB", clazz_id="y",
+            name="2026级高等数学（1）过程考核")
+    cx = CM(provider="chaoxing", provider_course_id="cX", clazz_id="w",
+            name="线性代数A(1)")
+    db.add_all([ca, cb, cx])
+    db.commit()
+    twin = SourceTask(provider="chaoxing", course_id=cb.id, item_type="homework",
+                      provider_item_id="HEX9", title="第M章作业", status="synced",
+                      raw_json="{}", content_hash="hx")
+    other = SourceTask(provider="chaoxing", course_id=cx.id, item_type="homework",
+                       provider_item_id="HEX8", title="第M章作业", status="synced",
+                       raw_json="{}", content_hash="hy")
+    db.add_all([twin, other])
+    db.commit()
+
+    feed = CanonicalTask(
+        provider="chaoxing", provider_course_id="cA", clazz_id="z",
+        item_type="homework", provider_item_id="work:77", title="第M章作业",
+        due_at=datetime.now(tz.utc) + timedelta(days=1),
+        url="https://x/work/task?courseId=cA&enc=ABC",
+        raw_payload={"submitted": False, "courseName": "高等数学(1)"})
+    n = propagate_task_urls(db, [feed], [CanonicalCourse(
+        provider="chaoxing", provider_course_id="cA", clazz_id="z", name="高等数学(1)")])
+    assert n == 1                                   # 只补同族孪生
+    assert "enc=ABC" in twin.raw_json
+    assert "url" not in other.raw_json              # 线代同名不误伤

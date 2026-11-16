@@ -156,6 +156,89 @@ def exam_pending_whitelist(db: Session, engine, all_tasks: list[CanonicalTask]) 
     return n
 
 
+def retire_legacy_mwork(db: Session, engine) -> int:
+    """清退旧手机作业源（mwork:）的僵尸行（V1.4.2）。
+
+    stu-work 源已被 all-task（work:）取代，存量 mwork: 行永远不会再被推送：
+    它们不进任何去重/提交检测，挂着 synced 状态与真任务重复显示、且没链接。
+    规则：同课程名族存在同名孪生 → 让位（映射按需迁移给孪生，否则完成待办）；
+    独行（无孪生）保留不动（作为静态待办仍有意义）。返回清退数。
+    """
+    import json
+    from app.models import TodoTask
+    from app.sync.engine import course_family
+    n = 0
+    for st in db.scalars(select(SourceTask).where(
+            SourceTask.provider == "chaoxing",
+            SourceTask.provider_item_id.like("mwork:%"),
+            SourceTask.status.in_(["synced", "recorded", "queued",
+                                   "retry_exhausted"]))).all():
+        twins = [x for x in db.scalars(select(SourceTask).where(
+            SourceTask.title == st.title,
+            SourceTask.item_type == st.item_type,
+            SourceTask.status != "superseded",
+            ~SourceTask.provider_item_id.like("mwork:%"),
+            SourceTask.id != st.id)).all()
+            if (lambda c: c is not None and course_family(
+                c.name, (db.get(Course, st.course_id).name
+                         if db.get(Course, st.course_id) else "")))(db.get(Course, x.course_id))]
+        if not twins:
+            continue
+        winner = twins[0]
+        my_map = db.execute(select(TodoTask).where(
+            TodoTask.source_task_id == st.id)).scalar_one_or_none()
+        win_map = db.execute(select(TodoTask).where(
+            TodoTask.source_task_id == winner.id)).scalar_one_or_none()
+        if my_map is not None and win_map is None:
+            my_map.source_task_id = winner.id
+            my_map.last_synced_hash = winner.content_hash
+            log.info("[清退] 映射迁移：%s → %s", st.title, winner.provider_item_id[:16])
+        elif my_map is not None and engine is not None:
+            engine.close_ended(st)   # 双映射：把这行的重复待办静默完成
+        st.status = "superseded"
+        db.commit()
+        n += 1
+        log.info("[清退] 旧源僵尸行让位：%s（%s）", st.title, st.provider_item_id[:14])
+    return n
+
+
+def propagate_task_urls(db: Session, all_tasks: list[CanonicalTask],
+                        course_list) -> int:
+    """直达链接向同族孪生传播（V1.4.2）：带 url 的采集项把链接补给
+    同名同族、仍活跃但没有链接的行（通知源几乎都带不了链接）。返回补链数。
+    """
+    import json
+    from app.sync.engine import course_family
+    n = 0
+    for t in all_tasks:
+        if not t.url or t.item_type != "homework":
+            continue
+        c, _ = resolve_course(db, course_list, t)
+        anchor_name = getattr(c, "name", "") or ""
+        if not anchor_name:
+            continue
+        for st in db.scalars(select(SourceTask).where(
+                SourceTask.title == t.title,
+                SourceTask.item_type == "homework",
+                SourceTask.status.in_(["synced", "recorded"]))).all():
+            try:
+                dj = json.loads(st.raw_json or "{}")
+            except ValueError:
+                continue
+            # 已有带 enc 的链接才跳过；缺 enc 的旧「稳定链接」是坏的（无权限），升级
+            if dj.get("url") and "enc=" in dj["url"]:
+                continue
+            sc = db.get(Course, st.course_id)
+            if sc is None or not course_family(sc.name, anchor_name):
+                continue
+            dj["url"] = t.url
+            st.raw_json = json.dumps(dj, ensure_ascii=False)
+            db.commit()
+            n += 1
+            log.info("[补链] %s ← 作业列表直达链接", st.title)
+    return n
+
+
 def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
               llm=None) -> dict:
     # 生效配置 = .env + 设置页覆盖（AI 开关/模型/频率等界面改动即刻作用）
@@ -277,6 +360,10 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         # 考试未交白名单（V1.2.7，用户规则）：窗口内却不在考试列表 → 已交卷
         stats["submitted"] = stats.get("submitted", 0) + exam_pending_whitelist(
             db, engine, all_tasks)
+
+        # V1.4.2：清退旧源僵尸行 + 直达链接补链
+        stats["retired"] = retire_legacy_mwork(db, engine)
+        stats["linked"] = propagate_task_urls(db, all_tasks, course_list)
 
         # 提交状态处理（FR-3.11）：「已交」标注按 课程+标题 传播到活跃任务
         # （可能是被去重保留的通知源任务）；手机作业列表/考试列表都走此通道

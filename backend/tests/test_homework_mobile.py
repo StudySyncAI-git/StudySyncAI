@@ -52,9 +52,9 @@ def test_parse_fields_and_statuses(monkeypatch):
     # data 链接里的真课程 ID → 直接挂真课程行，绕开课程名歧义
     assert items[0].provider_course_id == "267166493"
     assert items[0].clazz_id == "154893264"
-    # 稳定链接：去掉会变的 enc/answerId（url 参与 content_hash，不能每轮漂移）
-    assert "enc=" not in items[0].url and "answerId=" not in items[0].url
-    assert "workId=58388180" in items[0].url
+    # 完整链接：enc 必须保留（打开作业页必须要它，剥掉会「无权限」）；
+    # enc/answerId 实测稳定，不担心 content_hash 漂移
+    assert "enc=" in items[0].url and "workId=58388180" in items[0].url
     # 剩余时间 → 截止
     assert items[0].due_at is not None
     assert items[2].due_at is None                        # 无剩余时间（已结束）

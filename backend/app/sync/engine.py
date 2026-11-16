@@ -210,8 +210,9 @@ class SyncEngine:
                             dj = json.loads(dup.raw_json or "{}")
                         except ValueError:
                             dj = {}
-                        if not dj.get("url"):
-                            dj["url"] = task.url
+                        if not dj.get("url") or "enc=" not in dj["url"]:
+                            if "enc=" in task.url:
+                                dj["url"] = task.url
                             dup.raw_json = json.dumps(dj, ensure_ascii=False)
                             try:
                                 dup.content_hash = content_hash(
