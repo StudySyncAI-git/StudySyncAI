@@ -1,13 +1,27 @@
 "use client";
 
-/* 二维码放大弹层（V1.4）：首页小二维码点击 → 大图 + 说明 + 更多选项。
-   Esc 关闭、点遮罩关闭。 */
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+
+/* 二维码放大弹层（V1.4.1 修复遮挡）：
+   必须 Portal 挂到 body——弹层原本渲染在首页 hero 玻璃卡内部，
+   而 backdrop-filter 会创建层叠上下文，fixed/z-50 被困在卡片里，
+   「项待办在册」大字就盖到了二维码上。Esc / 点遮罩关闭。 */
 export function PairQrZoom({ qr, onClose }: { qr: string; onClose: () => void }) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  if (!mounted) return null;  // 静态导出/SSR 首帧安全
+
+  return createPortal(
+    <div className="fixed inset-0 z-[999] flex items-center justify-center bg-black/60 p-4"
       role="dialog" aria-modal="true" aria-label="手机配对二维码放大"
-      onClick={onClose}
-      onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+      onClick={onClose}>
       <div
         className="glass-panel flex w-full max-w-xs flex-col items-center gap-4 rounded-3xl p-6"
         style={{ backgroundColor: "var(--glass-fallback)" }}
@@ -34,6 +48,7 @@ export function PairQrZoom({ qr, onClose }: { qr: string; onClose: () => void })
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

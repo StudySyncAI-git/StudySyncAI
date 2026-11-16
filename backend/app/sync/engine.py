@@ -202,6 +202,24 @@ class SyncEngine:
                         my_mapping.last_synced_hash = dup.content_hash
                         dup.status = "synced"
                         log.info("映射迁移：%s → 通知源", st.title)
+                    # V1.4.1 直达链接转移：弱源让位时把「学习通直达 URL」带给
+                    # 幸存者——通知源任务几乎都带不了链接，不转移的话用户在
+                    # 界面上点不了跳转（作业列表源才有稳定直达链接）。
+                    if task.url and st.status == "superseded":
+                        try:
+                            dj = json.loads(dup.raw_json or "{}")
+                        except ValueError:
+                            dj = {}
+                        if not dj.get("url"):
+                            dj["url"] = task.url
+                            dup.raw_json = json.dumps(dj, ensure_ascii=False)
+                            try:
+                                dup.content_hash = content_hash(
+                                    CanonicalTask.model_validate(dj))
+                            except Exception:  # noqa: BLE001  补链接不因校验失败卡住
+                                pass
+                            log.info("直达链接转移：%s → %s",
+                                     task.title, dup.provider_item_id[:16])
                     self.db.commit()
                     return SyncResult("skipped", st.id,
                                       f"与既有任务重复（{dup.provider_item_id[:24]}）")

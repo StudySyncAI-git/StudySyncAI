@@ -65,3 +65,37 @@ def test_progress_scan_missing_course(db, monkeypatch):
     monkeypatch.setattr(routes, "make_session", lambda: db)
     r = routes.progress_scan(99999)
     assert "error" in r and "不存在" in r["error"]
+
+
+# ---------------- V1.4.1 直达链接转移 ----------------
+
+def test_url_transferred_to_winner_on_dedup(db, fake_graph):
+    """弱源（带链接）让位时，幸存者拿到直达 URL——否则界面点不了跳转。"""
+    from datetime import datetime, timedelta, timezone as tz
+    from sqlalchemy import select as sel
+    from app.models import SourceTask
+    from app.schemas.canonical import CanonicalCourse, CanonicalTask
+    from app.sync.engine import SyncEngine
+
+    course = CanonicalCourse(provider="chaoxing", provider_course_id="c1",
+                             clazz_id="z1", name="测试课")
+    due = datetime.now(tz.utc) + timedelta(days=1)
+    notice = CanonicalTask(
+        provider="chaoxing", provider_course_id="c1", clazz_id="z1",
+        item_type="homework", provider_item_id="HEX1", title="3-9作业",
+        due_at=due, raw_payload={})               # 通知源：无 url
+    weak = CanonicalTask(
+        provider="chaoxing", provider_course_id="c1", clazz_id="z1",
+        item_type="homework", provider_item_id="work:123",
+        title="3-9作业", due_at=due,
+        url="https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?courseId=c1",
+        raw_payload={"submitted": False, "submit_state": "未提交"})
+
+    engine = SyncEngine(db, fake_graph, "")
+    r1 = engine.push(course, notice)
+    assert r1.action == "created"
+    r2 = engine.push(course, weak)             # 弱源让位
+    assert r2.action == "skipped"
+    winner = db.scalars(sel(SourceTask).where(
+        SourceTask.provider_item_id == "HEX1")).one()
+    assert "courseId=c1" in (json.loads(winner.raw_json).get("url") or "")
