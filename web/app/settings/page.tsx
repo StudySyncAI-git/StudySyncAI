@@ -446,7 +446,7 @@ export default function Settings() {
                 <div className="min-w-0 flex-1 text-xs leading-relaxed">
                   <div className="mb-1 font-medium">手机配对三步：</div>
                   <ol className="list-decimal space-y-1 pl-5 text-[var(--ink-dim)]">
-                    <li>手机连上和电脑相同的 WiFi，扫码（或输入地址）打开</li>
+                    <li>手机连上 WiFi（校园网也行），扫上方二维码打开</li>
                     <li>页面自动完成配对（令牌存手机，不上传任何服务器）</li>
                     <li>浏览器菜单里「添加到主屏幕」，以后一点就开</li>
                   </ol>
@@ -458,9 +458,10 @@ export default function Settings() {
                       其他网卡地址：{lan.urls.slice(1).join(" · ")}
                     </div>
                   )}
-                  <div className="mt-2 text-[11px] text-[var(--ink-dim)]">
-                    校外想连：在两端装 Tailscale（免费）后同样方式访问；
-                    想真正「安装」成 App（安卓 PWA 完整安装）也需要 Tailscale 的 HTTPS。
+                  <div className="mt-2 text-[11px] leading-relaxed text-[var(--ink-dim)]">
+                    优先走 IPv6 直连——校园 WiFi 常隔离 IPv4，同网设备互访不了，IPv6 不受影响，
+                    所以二维码自动选 IPv6 地址。若手机连不上，可开手机热点让电脑连上再扫；
+                    校外想连则在两端装 Tailscale，同样方式访问。
                   </div>
                 </div>
               </div>

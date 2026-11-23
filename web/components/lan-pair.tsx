@@ -53,7 +53,7 @@ export function PairQrMini() {
       <div className="max-w-44 text-right text-[11px] leading-relaxed text-[var(--ink-dim)]">
         <div className="text-xs font-medium text-[var(--ink)]">📱 手机互联</div>
         手机扫码接入同一账户——任务、专注多端实时同步
-        （点击二维码放大）
+        （同 WiFi 即可，校园网走 IPv6 直连；点击二维码放大）
       </div>
       <button type="button" onClick={() => setZoom(true)}
         title="点击放大二维码"

@@ -320,6 +320,12 @@ def cmd_gui() -> int:
 
         from app.core import tray
 
+        # GUI 模式内联起服务（不走 cmd_serve）——IPv6 转发也得在这里挂上，
+        # 否则打包版双击启动只有 IPv4 监听，校园网手机连不上。
+        if s.host == "0.0.0.0":
+            from app.core.ipv6_relay import start_ipv6_relay
+            start_ipv6_relay(s.port)
+
         config = uvicorn.Config("app.main:app", host=s.host, port=s.port,
                                 log_level=s.log_level.lower())
         server = uvicorn.Server(config)

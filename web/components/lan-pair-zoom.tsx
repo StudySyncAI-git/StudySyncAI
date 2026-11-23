@@ -34,7 +34,7 @@ export function PairQrZoom({ qr, onClose }: { qr: string; onClose: () => void })
         )}
         <div className="text-center text-xs leading-relaxed text-[var(--ink-dim)]">
           手机连同一 WiFi 扫码打开 → 自动配对同一账户<br />
-          （任务、专注多端实时同步）<br />
+          （任务、专注多端实时同步；校园网走 IPv6 直连）<br />
           再在浏览器菜单「添加到主屏幕」即可常驻
         </div>
         <div className="flex items-center gap-2">
