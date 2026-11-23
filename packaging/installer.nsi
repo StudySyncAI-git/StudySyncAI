@@ -1,12 +1,12 @@
 ﻿; StudySync AI 安装包脚本（NSIS 3.x）
 ; 构建: makensis installer.nsi   （在 packaging/ 目录，需先 PyInstaller 出 backend/dist/StudySync）
-; 输出: dist/StudySync-Setup-1.4.7.exe
+; 输出: dist/StudySync-Setup-1.4.8.exe
 
 Unicode true
 SetCompressor /SOLID lzma
 
 !define PRODUCT   "StudySync AI"
-!define VERSION   "1.4.7"
+!define VERSION   "1.4.8"
 !define EXE       "StudySync.exe"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudySyncAI"
 !define RUNKEY    "Software\Microsoft\Windows\CurrentVersion\Run"

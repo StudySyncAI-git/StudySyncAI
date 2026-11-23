@@ -14,9 +14,12 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import secrets
 import socket
+import threading
+import time
 
 log = logging.getLogger("app.lan")
 
@@ -125,6 +128,107 @@ def pair_base_urls(port: int) -> list[str]:
     v6 = [f"http://[{ip}]:{port}" for ip in global_ipv6s()]
     v4 = [f"http://{ip}:{port}" for ip in lan_ips()]
     return v6 + v4
+
+
+# ---- 换网可达性探测（V1.4.8）：先测 IPv4 是否被 AP 隔离，再决定二维码用哪个 ----
+_probe_lock = threading.Lock()
+_probe_cache: dict = {"key": "", "at": 0.0, "result": None}
+_PROBE_TTL = 20.0  # 20 秒内复用结果（扫网段有开销，不每次请求都扫）
+
+
+def _ipv4_isolated(v4_ip: str) -> bool:
+    """判断本机 IPv4 是否被 AP 客户端隔离：扫同 /24 段有没有别的设备回 ping。
+
+    判据（2026-11-23 实测）：校园网隔离时扫 120 个地址零响应、ARP 表只有网关；
+    正常家/宿舍路由器能扫到邻居。为控制开销只扫网关 + 本机段 24 个采样点，
+    并发 ping 300ms 超时；有任一 peer 回应即判为「未隔离」。
+    """
+    if not v4_ip or v4_ip.startswith("169.254"):
+        return False
+    try:
+        net = ipaddress.IPv4Network(f"{v4_ip}/24", strict=False)
+    except ValueError:
+        return False
+    # 采样：整个 /24 里均匀取 24 个 + 网关段常见地址
+    hosts = list(net.hosts())
+    if not hosts:
+        return False
+    step = max(1, len(hosts) // 24)
+    targets = [str(h) for h in hosts[::step] if str(h) != v4_ip][:24]
+    # 网关单独加（它一定回，排除掉避免误判为「有 peer」）
+    try:
+        gw = str(net.network_address + 1)
+    except Exception:  # noqa: BLE001
+        gw = ""
+
+    found_peer = threading.Event()
+
+    def ping_one(ip: str) -> None:
+        if found_peer.is_set() or ip == v4_ip or ip == gw:
+            return
+        try:
+            # Windows ping：-n 1 一次，-w 300 超时 300ms
+            import subprocess
+            r = subprocess.run(
+                ["ping", "-n", "1", "-w", "300", ip],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+            )
+            if r.returncode == 0:
+                found_peer.set()
+        except Exception:  # noqa: BLE001
+            pass
+
+    threads = [threading.Thread(target=ping_one, args=(ip,), daemon=True) for ip in targets]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=2.5)
+    return not found_peer.is_set()
+
+
+def probe_reachability(port: int, v4_ip: str = "", v6_ok: bool = False) -> dict:
+    """返回 {url, kind, note}：优先 IPv4（若未隔离），否则 IPv6（若有），都没有就 IPv4 兜底。
+
+    换 WiFi 时地址变化 → 缓存 key 变 → 重新探测；探测结果同时生成说明文案，
+    前端直接展示，不再写死「校园网走 IPv6」。
+    """
+    v6 = global_ipv6s()
+    v4 = [ip for ip in lan_ips() if not ip.startswith(("172.", "169.254."))]  # 排除虚拟网卡
+    has_v6 = bool(v6)
+    has_v4 = bool(v4)
+    isolated = _ipv4_isolated(v4[0]) if has_v4 else True
+
+    if has_v4 and not isolated:
+        url = f"http://{v4[0]}:{port}"
+        return {"url": url, "kind": "ipv4", "note": "IPv4 直连可用（同网段设备互通）"}
+    if has_v6:
+        url = f"http://[{v6[0]}]:{port}"
+        note = "IPv4 被 AP 隔离，已自动切到 IPv6 直连"
+        if isolated and has_v4:
+            note += "（校园网常见情况）"
+        return {"url": url, "kind": "ipv6", "note": note}
+    if has_v4:
+        # IPv4 隔离 + 无 IPv6：两条路都不通，仍给 IPv4 但明确警告
+        return {"url": f"http://{v4[0]}:{port}", "kind": "ipv4-blocked",
+                "note": "⚠ 当前网络 IPv4 被隔离且无 IPv6，手机大概率连不上——换网络或开热点"}
+    return {"url": "", "kind": "none", "note": "⚠ 没找到可用地址，检查 WiFi 连接"}
+
+
+def reachability(port: int) -> dict:
+    """带缓存的可达性探测，供 /api/system/lan-info 调用。"""
+    v4 = [ip for ip in lan_ips() if not ip.startswith(("172.", "169.254."))]
+    v6 = global_ipv6s()
+    key = f"{port}|{','.join(v4)}|{','.join(v6)}"
+    now = time.monotonic()
+    with _probe_lock:
+        if _probe_cache["key"] == key and (now - _probe_cache["at"]) < _PROBE_TTL:
+            return _probe_cache["result"]
+    result = probe_reachability(port)
+    with _probe_lock:
+        _probe_cache["key"] = key
+        _probe_cache["at"] = now
+        _probe_cache["result"] = result
+    return result
 
 
 def bind_host(db) -> str:

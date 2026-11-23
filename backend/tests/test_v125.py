@@ -52,3 +52,32 @@ def test_lan_ips_filters_tun_and_ranks_real_first(monkeypatch):
     ips = lan.lan_ips()
     assert ips == ["10.153.154.185", "100.101.102.103", "172.17.80.1"]
     assert "198.18.0.1" not in ips  # TUN fake-IP 段绝不进二维码
+
+
+def test_probe_reachability_prefers_ipv4_when_not_isolated(monkeypatch):
+    """V1.4.8：IPv4 未隔离时优先 IPv4；被隔离且无 IPv6 时给警告。"""
+    from app.core import lan
+
+    monkeypatch.setattr(lan, "lan_ips", lambda: ["10.1.2.3"])
+    monkeypatch.setattr(lan, "global_ipv6s", lambda: [])
+    monkeypatch.setattr(lan, "_ipv4_isolated", lambda ip: False)
+    r = lan.probe_reachability(8710)
+    assert r == {"url": "http://10.1.2.3:8710", "kind": "ipv4",
+                 "note": "IPv4 直连可用（同网段设备互通）"}
+
+    monkeypatch.setattr(lan, "_ipv4_isolated", lambda ip: True)
+    r = lan.probe_reachability(8710)
+    assert r["kind"] == "ipv4-blocked" and "连不上" in r["note"]
+
+
+def test_probe_reachability_switches_to_ipv6_when_v4_isolated(monkeypatch):
+    """IPv4 被隔离 + 有 IPv6 → 自动切 IPv6 且说明写清楚。"""
+    from app.core import lan
+
+    monkeypatch.setattr(lan, "lan_ips", lambda: ["10.1.2.3"])
+    monkeypatch.setattr(lan, "global_ipv6s", lambda: ["2001:250:21b:8000::abc"])
+    monkeypatch.setattr(lan, "_ipv4_isolated", lambda ip: True)
+    r = lan.probe_reachability(8710)
+    assert r["kind"] == "ipv6"
+    assert r["url"] == "http://[2001:250:21b:8000::abc]:8710"
+    assert "IPv4 被 AP 隔离" in r["note"]

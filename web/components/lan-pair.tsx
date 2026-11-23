@@ -9,6 +9,7 @@ export interface LanInfo {
   token: string;
   port: number;
   urls: string[];
+  reach?: { url: string; kind: string; note: string };
 }
 
 /** 手机互联配对信息 + 二维码（V1.2.4 设置页逻辑抽公共 hook，V1.3 首页复用）。
@@ -73,7 +74,7 @@ export function PairQrMini() {
           <div className="h-[76px] w-[76px] animate-pulse rounded-lg bg-black/10" />
         )}
       </button>
-      {zoom && <PairQrZoom qr={qr} onClose={() => setZoom(false)} url={info.urls[0]} />}
+      {zoom && <PairQrZoom qr={qr} onClose={() => setZoom(false)} url={info.urls[0]} note={info.reach?.note} />}
     </div>
   );
 }
