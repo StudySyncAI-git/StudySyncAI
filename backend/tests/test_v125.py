@@ -81,3 +81,32 @@ def test_probe_reachability_switches_to_ipv6_when_v4_isolated(monkeypatch):
     assert r["kind"] == "ipv6"
     assert r["url"] == "http://[2001:250:21b:8000::abc]:8710"
     assert "IPv4 被 AP 隔离" in r["note"]
+
+
+def test_ipv4_isolation_ping_has_no_window_flag(monkeypatch):
+    """V1.4.9 防回归：AP 隔离探测的 ping 必须带 CREATE_NO_WINDOW，
+    否则 windowed 安装版每 20s 并发闪 24 个 cmd 黑框。"""
+    from app.core import lan
+
+    calls = []
+
+    class _Result:
+        returncode = 1
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw))
+        return _Result()
+
+    import subprocess as real_subprocess
+    monkeypatch.setattr(real_subprocess, "run", fake_run)
+    # 只放一个目标，避免真扫 24 个
+    monkeypatch.setattr(lan.ipaddress, "IPv4Network",
+                        lambda *a, **kw: type("N", (), {
+                            "hosts": lambda self: [__import__("ipaddress").IPv4Address("10.9.9.2")],
+                            "network_address": __import__("ipaddress").IPv4Address("10.9.9.0"),
+                        })())
+    lan._ipv4_isolated("10.9.9.100")
+    assert calls, "ping should be invoked"
+    for cmd, kw in calls:
+        assert cmd[0] == "ping"
+        assert kw.get("creationflags") == getattr(real_subprocess, "CREATE_NO_WINDOW", 0)

@@ -168,10 +168,15 @@ def _ipv4_isolated(v4_ip: str) -> bool:
             return
         try:
             # Windows ping：-n 1 一次，-w 300 超时 300ms
+            # MUST 带 CREATE_NO_WINDOW：安装版是无控制台的 windowed 程序，
+            # 不加的话每次 ping 闪一个 cmd 黑框——24 个并发 × 每 20s 一轮
+            # = 用户看到的「每隔一会弹一堆 cmd」（V1.4.8 实测回归）。
             import subprocess
+            no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             r = subprocess.run(
                 ["ping", "-n", "1", "-w", "300", ip],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+                creationflags=no_window,
             )
             if r.returncode == 0:
                 found_peer.set()
