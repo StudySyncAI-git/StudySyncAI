@@ -15,8 +15,8 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 dist/
-dist145/
-dist145b/
+dist14*/
+packaging/dist*/
 *.egg-info/
 
 # ===== Node =====

@@ -91,16 +91,27 @@ def global_ipv6s() -> list[str]:
 
     排除 link-local(fe80::)、ULA(fc00::/7)、回环、组播；/128 的 CERNET2 地址
     由 DHCPv6-PD 下发，重连 WiFi 可能变，所以每次请求动态取，不缓存。
+    排序：UDP 探测到的出网源地址最前（2026-11-23 换 BISTU-802.1X 后
+    getaddrinfo 解析滞后，打包进程里只拿到旧地址，UDP 法才是准的）。
     """
-    found: set[str] = set()
+    ordered: list[str] = []  # UDP 探测到的优先（实际出网源地址，最可靠）
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+            s.settimeout(0)
+            s.connect(("2001:4860:4860::8888", 80))
+            ip = s.getsockname()[0].split("%")[0]
+            if _is_global_v6(ip):
+                ordered.append(ip)
+    except OSError:
+        pass
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
             ip = info[4][0].split("%")[0]  # 去掉作用域 ID（fe80::1%12）
-            if _is_global_v6(ip):
-                found.add(ip)
+            if _is_global_v6(ip) and ip not in ordered:
+                ordered.append(ip)
     except OSError:
         pass
-    return sorted(found)
+    return ordered
 
 
 def _is_global_v6(ip: str) -> bool:

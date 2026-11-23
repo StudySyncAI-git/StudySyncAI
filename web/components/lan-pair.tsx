@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { PairQrZoom } from "@/components/lan-pair-zoom";
 
@@ -16,10 +16,14 @@ export interface LanInfo {
 export function useLanPair() {
   const [info, setInfo] = useState<LanInfo | null>(null);
   const [qr, setQr] = useState("");
+  const lastPair = useRef("");
 
   const reload = useCallback(() => {
     api<LanInfo>("/system/lan-info").then(async (d) => {
+      const key = `${d.urls[0]}|${d.token}`;
       setInfo(d);
+      if (key === lastPair.current) return;  // 地址没变就不重算二维码
+      lastPair.current = key;
       setQr("");
       if (d.enabled && d.urls.length && d.token) {
         const QRCode = (await import("qrcode")).default;
@@ -28,7 +32,12 @@ export function useLanPair() {
       }
     }).catch(() => {});
   }, []);
-  useEffect(() => { reload(); }, [reload]);
+  // 换 WiFi 后本机 IP 会变（校园网 DHCP/802.1X 尤其频繁），定期重查地址重建二维码
+  useEffect(() => {
+    reload();
+    const timer = setInterval(reload, 15000);
+    return () => clearInterval(timer);
+  }, [reload]);
 
   return { info, qr, reload };
 }
