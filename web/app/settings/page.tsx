@@ -63,7 +63,7 @@ export default function Settings() {
   const [blogMsg, setBlogMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [lanMsg, setLanMsg] = useState("");
   // 手机互联（V1.3 抽成公共 hook，首页缩小版二维码共用同一数据源）
-  const { info: lan, qr: lanQr, reload: loadLan } = useLanPair();
+  const { info: lan, qrs: lanQrs, reload: loadLan } = useLanPair();
 
   const toggleLan = async () => {
     if (!lan) return;
@@ -436,33 +436,30 @@ export default function Settings() {
           {lanMsg && <div className="text-xs text-[var(--accent)]">{lanMsg}</div>}
 
           {lan?.enabled && (
-            lan.urls.length ? (
-              <div className="flex flex-wrap items-center gap-5">
-                {lanQr && (
-                  <div className="rounded-2xl bg-white p-2.5 shadow-lg">
-                    <img src={lanQr} alt="手机配对二维码" width={200} height={200} />
-                    <div className="mt-1 text-center text-[10px] text-[var(--ink-dim)]">换网自动更新</div>
-                  </div>
-                )}
-                <div className="min-w-0 flex-1 text-xs leading-relaxed">
+            lanQrs.length ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-3">
+                  {lanQrs.map((p) => (
+                    <div key={p.url} className="rounded-2xl bg-white p-2.5 shadow-lg">
+                      <img src={p.qr} alt={`手机配对二维码 ${p.label}`} width={160} height={160} />
+                      <div className="mt-1 text-center text-[11px] font-medium text-[var(--ink)]">{p.label}</div>
+                      <div className="mt-0.5 max-w-[160px] break-all text-center font-mono text-[9px] text-[var(--ink-dim)]">
+                        {p.url}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="text-xs leading-relaxed text-[var(--ink-dim)]">
                   <div className="mb-1 font-medium">手机配对三步：</div>
-                  <ol className="list-decimal space-y-1 pl-5 text-[var(--ink-dim)]">
-                    <li>手机连上和电脑相同的 WiFi，扫上方二维码打开</li>
+                  <ol className="list-decimal space-y-1 pl-5">
+                    <li>手机连上 WiFi，扫上面<strong>和手机同网络对应的那个码</strong>（校园 WiFi 扫 IPv6，跨网/家用扫 IPv4）</li>
                     <li>页面自动完成配对（令牌存手机，不上传任何服务器）</li>
                     <li>浏览器菜单里「添加到主屏幕」，以后一点就开</li>
                   </ol>
-                  <div className="mt-2 break-all rounded-lg bg-[color-mix(in_srgb,var(--ink)_6%,transparent)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink)]">
-                    {lan.urls[0]}
-                  </div>
-                  {lan.urls.length > 1 && (
-                    <div className="mt-1 text-[11px] text-[var(--ink-dim)]">
-                      其他网卡地址：{lan.urls.slice(1).join(" · ")}
-                    </div>
-                  )}
-                  <div className="mt-2 text-[11px] leading-relaxed text-[var(--ink-dim)]">
-                    {lan.reach?.note || "检测中…"}<br />
-                    换网时自动重新检测 IPv4 是否可用，被隔离就切 IPv6；二维码同步更新。
-                    校外想连则在两端装 Tailscale（免费），同样方式访问。
+                  <div className="mt-2 text-[11px] leading-relaxed">
+                    本机探测不准「手机能否访问」（跨 SSID 时 IPv4 通、同 SSID 时 IPv6 通），
+                    所以每个地址各出一个码——扫哪个能开就用哪个，不行换另一个。
+                    换网后地址与二维码自动更新。校外想连则在两端装 Tailscale。
                   </div>
                 </div>
               </div>

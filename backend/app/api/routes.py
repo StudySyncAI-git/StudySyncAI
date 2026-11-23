@@ -106,11 +106,13 @@ def show_window(request: Request) -> dict:
 
 @router.get("/system/lan-info")
 def lan_info() -> dict:
-    """设置页「手机互联」卡片的数据：开关状态/配对令牌/本机地址。
+    """设置页「手机互联」卡片的数据：开关状态/配对令牌/本机地址列表。
 
     含令牌本身——非本机来源必须已持令牌才能过守卫（等于只泄给已配对方）。
+    V1.5：返回全部候选地址（IPv4+IPv6），前端各出一个码让用户自己选——
+    本机探测判断不了跨 SSID 场景（IPv4 通 IPv6 不通，或反过来）。
     """
-    from app.core.lan import ensure_token, get_token, pair_base_urls, reachability
+    from app.core.lan import ensure_token, get_token, pair_base_urls
     from app.core.settings_service import effective_settings
 
     db = make_session()
@@ -118,17 +120,11 @@ def lan_info() -> dict:
         enabled = effective_settings(db).lan_enabled
         token = ensure_token(db) if enabled else get_token(db)
         s = get_settings()
-        probe = reachability(s.port) if enabled else {"url": "", "kind": "none", "note": ""}
-        urls = pair_base_urls(s.port) if enabled else []
-        # 探测选中的地址排最前，二维码就用它
-        if probe["url"] and probe["url"] in urls:
-            urls = [probe["url"]] + [u for u in urls if u != probe["url"]]
         return {
             "enabled": enabled,
             "token": token,
             "port": s.port,
-            "urls": urls,
-            "reach": probe,  # V1.4.8：{url, kind, note} 前端据此显示状态说明
+            "urls": pair_base_urls(s.port) if enabled else [],
         }
     finally:
         db.close()
