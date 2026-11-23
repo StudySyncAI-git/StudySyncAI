@@ -35,7 +35,7 @@ export function useLanPair() {
   // 换 WiFi 后本机 IP 会变（校园网 DHCP/802.1X 尤其频繁），定期重查地址重建二维码
   useEffect(() => {
     reload();
-    const timer = setInterval(reload, 15000);
+    const timer = setInterval(reload, 5000);
     return () => clearInterval(timer);
   }, [reload]);
 
@@ -73,7 +73,7 @@ export function PairQrMini() {
           <div className="h-[76px] w-[76px] animate-pulse rounded-lg bg-black/10" />
         )}
       </button>
-      {zoom && <PairQrZoom qr={qr} onClose={() => setZoom(false)} />}
+      {zoom && <PairQrZoom qr={qr} onClose={() => setZoom(false)} url={info.urls[0]} />}
     </div>
   );
 }

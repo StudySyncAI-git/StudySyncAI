@@ -441,6 +441,7 @@ export default function Settings() {
                 {lanQr && (
                   <div className="rounded-2xl bg-white p-2.5 shadow-lg">
                     <img src={lanQr} alt="手机配对二维码" width={200} height={200} />
+                    <div className="mt-1 text-center text-[10px] text-[var(--ink-dim)]">换网自动更新</div>
                   </div>
                 )}
                 <div className="min-w-0 flex-1 text-xs leading-relaxed">

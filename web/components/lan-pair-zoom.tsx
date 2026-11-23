@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
    必须 Portal 挂到 body——弹层原本渲染在首页 hero 玻璃卡内部，
    而 backdrop-filter 会创建层叠上下文，fixed/z-50 被困在卡片里，
    「项待办在册」大字就盖到了二维码上。Esc / 点遮罩关闭。 */
-export function PairQrZoom({ qr, onClose }: { qr: string; onClose: () => void }) {
+export function PairQrZoom({ qr, onClose, url }: { qr: string; onClose: () => void; url?: string }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
     setMounted(true);
@@ -32,10 +32,15 @@ export function PairQrZoom({ qr, onClose }: { qr: string; onClose: () => void })
         ) : (
           <div className="h-[240px] w-[240px] animate-pulse rounded-2xl bg-black/10" />
         )}
+        {url && (
+          <div className="w-full break-all rounded-lg bg-[color-mix(in_srgb,var(--ink)_6%,transparent)] px-2.5 py-1.5 text-center font-mono text-[10px] text-[var(--ink-dim)]">
+            {url}
+          </div>
+        )}
         <div className="text-center text-xs leading-relaxed text-[var(--ink-dim)]">
           手机连同一 WiFi 扫码打开 → 自动配对同一账户<br />
           （任务、专注多端实时同步；校园网走 IPv6 直连）<br />
-          再在浏览器菜单「添加到主屏幕」即可常驻
+          换网后地址自动更新 · 再在浏览器菜单「添加到主屏幕」即可常驻
         </div>
         <div className="flex items-center gap-2">
           <a href="/settings"
