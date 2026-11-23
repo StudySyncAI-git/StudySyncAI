@@ -408,6 +408,10 @@ def cmd_serve() -> int:
     from app.core.lan import bind_host
     from app.db import make_session
     s.host = bind_host(make_session())
+    # 校园网 IPv4 常做客户端隔离；全局 IPv6 不受影响，补一个 IPv6→IPv4 转发线程
+    if s.host == "0.0.0.0":
+        from app.core.ipv6_relay import start_ipv6_relay
+        start_ipv6_relay(s.port)
     _out(f"[SERVE] http://{s.host}:{s.port}（Ctrl+C 退出）")
     uvicorn.run("app.main:app", host=s.host, port=s.port,
                 log_level=s.log_level.lower(),

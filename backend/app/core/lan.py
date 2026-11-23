@@ -86,8 +86,34 @@ def lan_ips() -> list[str]:
     return sorted({ip for ip in ips if usable(ip)}, key=rank)
 
 
+def global_ipv6s() -> list[str]:
+    """本机全局单播 IPv6（CERNET2 等）。校园 WiFi 常只隔离 IPv4，IPv6 反而能直连。
+
+    排除 link-local(fe80::)、ULA(fc00::/7)、回环、组播；/128 的 CERNET2 地址
+    由 DHCPv6-PD 下发，重连 WiFi 可能变，所以每次请求动态取，不缓存。
+    """
+    found: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
+            ip = info[4][0].split("%")[0]  # 去掉作用域 ID（fe80::1%12）
+            if _is_global_v6(ip):
+                found.add(ip)
+    except OSError:
+        pass
+    return sorted(found)
+
+
+def _is_global_v6(ip: str) -> bool:
+    if ip in ("::1", "") or ip.startswith(("fe80:", "fc", "fd", "ff")):
+        return False
+    return ip.split(":")[0].lower().startswith("2")  # 2000::/3 全局单播
+
+
 def pair_base_urls(port: int) -> list[str]:
-    return [f"http://{ip}:{port}" for ip in lan_ips()]
+    """IPv6 排最前（校园网 IPv4 隔离时只有它能通），IPv4 作为回退。"""
+    v6 = [f"http://[{ip}]:{port}" for ip in global_ipv6s()]
+    v4 = [f"http://{ip}:{port}" for ip in lan_ips()]
+    return v6 + v4
 
 
 def bind_host(db) -> str:
