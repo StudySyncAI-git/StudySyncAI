@@ -75,7 +75,7 @@ Section /o "开机自动启动" SecAutostart
 SectionEnd
 
 ; ---- 版本信息（exe 属性页）----
-VIProductVersion 1.4.3.0
+VIProductVersion 1.5.2.0
 VIAddVersionKey /LANG=2052 "ProductName" "${PRODUCT}"
 VIAddVersionKey /LANG=2052 "FileDescription" "学习通 → Microsoft To Do 自动同步"
 VIAddVersionKey /LANG=2052 "ProductVersion" "${VERSION}.0"
