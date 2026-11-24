@@ -48,9 +48,10 @@ def test_lan_ips_filters_tun_and_ranks_real_first(monkeypatch):
         ["198.18.0.1", "172.17.80.1", "10.153.154.185", "100.101.102.103", "10.153.46.139"], []))
     ips = lan.lan_ips()
     assert "198.18.0.1" not in ips  # TUN fake-IP 段绝不进二维码
-    assert ips[0] == "10.153.154.185"  # 10.* 真实网卡排最前
+    assert ips[0] == "100.101.102.103"  # Tailscale 跨网最稳，排最前
     assert "10.153.46.139" in ips  # 双网卡时 WiFi 地址不能丢
-    assert ips.index("100.101.102.103") < ips.index("172.17.80.1")
+    assert "10.153.154.185" in ips  # 真实网卡保留
+    assert ips.index("10.153.154.185") < ips.index("172.17.80.1")
 
 
 def test_probe_reachability_prefers_ipv4_when_not_isolated(monkeypatch):

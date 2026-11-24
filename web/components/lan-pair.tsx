@@ -48,7 +48,13 @@ export function useLanPair() {
       const built = await Promise.all(urls.map(async (url) => {
         const kind = urlKind(url);
         // label 带上网段尾缀：双网卡时区分「网线 2a::」和「WiFi 8000::」
-        let label = kind === "ipv6" ? "IPv6" : kind === "ipv4" ? "IPv4" : "其他";
+        // Tailscale CGNAT 段（100.64~127）单独标注——这是跨网/跨校园网
+        // 唯一稳定的地址，手机电脑不在同一 WiFi 时应扫这个码。
+        const tsMatch = url.match(/\/\/(\d+)\.(\d+)\./);
+        const isTailscale = tsMatch && tsMatch[1] === "100" &&
+          Number(tsMatch[2]) >= 64 && Number(tsMatch[2]) <= 127;
+        let label = isTailscale ? "Tailscale（跨网推荐）"
+          : kind === "ipv6" ? "IPv6" : kind === "ipv4" ? "IPv4" : "其他";
         const m = url.match(/\[([0-9a-f:]+)\]|\/\/(\d+\.\d+\.)/i);
         if (m) {
           // IPv6 取前 4 段（含网段标识 2a/8000），IPv4 取前三段

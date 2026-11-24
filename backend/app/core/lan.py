@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import secrets
 import socket
 import threading
@@ -105,12 +106,12 @@ def lan_ips() -> list[str]:
 
     def rank(ip: str) -> int:
         o = ip.split(".")
+        if o[0] == "100" and len(o) > 1 and o[1].isdigit() and 64 <= int(o[1]) <= 127:
+            return 0  # Tailscale CGNAT：跨网/跨校园网唯一稳定通道，排最前
         if ip.startswith("10."):
-            return 0
-        if ip.startswith("192.168."):
             return 1
-        if o[0] == "100" and 64 <= int(o[1]) <= 127:
-            return 2  # Tailscale CGNAT 100.64/10
+        if ip.startswith("192.168."):
+            return 2
         if ip.startswith("172."):
             return 3
         return 4
@@ -163,10 +164,16 @@ def _is_global_v6(ip: str) -> bool:
 
 
 def pair_base_urls(port: int) -> list[str]:
-    """IPv6 排最前（校园网 IPv4 隔离时只有它能通），IPv4 作为回退。"""
+    """Tailscale 排最前（跨网唯一稳定），其次 IPv6，再普通 IPv4。
+
+    Tailscale CGNAT 地址（100.64~127）不受校园网隔离/跨 SSID/双网卡影响，
+    两端登录同一账号即可直连——是最可靠的通道，优先出码。
+    """
     v6 = [f"http://[{ip}]:{port}" for ip in global_ipv6s()]
     v4 = [f"http://{ip}:{port}" for ip in lan_ips()]
-    return v6 + v4
+    ts = [u for u in v4 if re.match(r"http://100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.", u)]
+    rest = [u for u in v4 if u not in ts]
+    return ts + v6 + rest
 
 
 # ---- 换网可达性探测（V1.4.8）：先测 IPv4 是否被 AP 隔离，再决定二维码用哪个 ----
