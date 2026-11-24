@@ -47,6 +47,31 @@ def ensure_token(db) -> str:
     return tok
 
 
+def _all_if_addrs() -> tuple[list[str], list[str]]:
+    """枚举所有网卡的真实地址 (IPv4, IPv6-global)。
+
+    2026-11-24 实测双网卡坑：电脑同时连网线(以太网)和 WiFi(WLAN)时，
+    UDP 探测 + getaddrinfo(hostname) 都只返回网线那一个地址——
+    手机连 WiFi 却拿到网线的 IP，不同段根本访问不了。
+    psutil.net_if_addrs() 能列出所有网卡，从根上解决「只猜一个」的问题。
+    psutil 是 pymupdf 的依赖、已在 .venv，spec hiddenimports 里显式带上。
+    """
+    v4: list[str] = []
+    v6: list[str] = []
+    try:
+        import psutil
+        for _name, addrs in psutil.net_if_addrs().items():
+            for a in addrs:
+                ip = (a.address or "").split("%")[0]
+                if a.family == getattr(__import__("socket"), "AF_INET", 2):
+                    v4.append(ip)
+                elif a.family == getattr(__import__("socket"), "AF_INET6", 23) and _is_global_v6(ip):
+                    v6.append(ip)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("psutil 枚举网卡失败，退回旧方法: %s", exc)
+    return v4, v6
+
+
 def lan_ips() -> list[str]:
     """本机可用的局域网 IPv4，按「真实网卡优先」排序。
 
@@ -56,20 +81,27 @@ def lan_ips() -> list[str]:
     - 10.* 与 192.168.* 排最前（校园/家庭真实网卡）
     - 100.64~127.*（Tailscale CGNAT 段）次之——地址稳定，值得展示
     - 172.16~31.* 沉底（宿舍环境多半是 WSL/Hyper-V 虚拟网卡）
+
+    坑2（2026-11-24）：双网卡（网线+WiFi）时 UDP 法只返回网线地址，
+    WiFi 地址丢失 → 手机连 WiFi 连不上。改用 psutil 枚举全部网卡，
+    UDP 探测的地址仅作为排序加分（最可能是「主」网卡）。
     """
     ips: list[str] = []
-    try:  # 不真发包，UDP connect 只是在本地选路由
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.settimeout(0)
-            s.connect(("8.8.8.8", 80))
-            ips.append(s.getsockname()[0])
-    except OSError:
-        pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ips.append(info[4][0])
-    except OSError:
-        pass
+    if4, _ = _all_if_addrs()
+    ips.extend(if4)
+    if not ips:  # psutil 不可用时的兜底：UDP 探测 + hostname 解析
+        try:  # 不真发包，UDP connect 只是在本地选路由
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(0)
+                s.connect(("8.8.8.8", 80))
+                ips.append(s.getsockname()[0])
+        except OSError:
+            pass
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ips.append(info[4][0])
+        except OSError:
+            pass
 
     def rank(ip: str) -> int:
         o = ip.split(".")
@@ -94,8 +126,9 @@ def global_ipv6s() -> list[str]:
 
     排除 link-local(fe80::)、ULA(fc00::/7)、回环、组播；/128 的 CERNET2 地址
     由 DHCPv6-PD 下发，重连 WiFi 可能变，所以每次请求动态取，不缓存。
-    排序：UDP 探测到的出网源地址最前（2026-11-23 换 BISTU-802.1X 后
-    getaddrinfo 解析滞后，打包进程里只拿到旧地址，UDP 法才是准的）。
+    排序：UDP 探测到的出网源地址最前（默认路由那块网卡），其余网卡的地址
+    也全部保留——2026-11-24 双网卡实测：只返回网线地址会让连 WiFi 的手机
+    连不上。psutil 枚举全部网卡，UDP 地址仅作排序提示。
     """
     ordered: list[str] = []  # UDP 探测到的优先（实际出网源地址，最可靠）
     try:
@@ -107,13 +140,19 @@ def global_ipv6s() -> list[str]:
                 ordered.append(ip)
     except OSError:
         pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
-            ip = info[4][0].split("%")[0]  # 去掉作用域 ID（fe80::1%12）
-            if _is_global_v6(ip) and ip not in ordered:
-                ordered.append(ip)
-    except OSError:
-        pass
+    # psutil 枚举所有网卡（含 WiFi），UDP 地址保持最前、其余追加
+    _, if6 = _all_if_addrs()
+    for ip in if6:
+        if ip not in ordered:
+            ordered.append(ip)
+    if not ordered:  # psutil 不可用时的兜底：hostname 解析
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
+                ip = info[4][0].split("%")[0]
+                if _is_global_v6(ip) and ip not in ordered:
+                    ordered.append(ip)
+        except OSError:
+            pass
     return ordered
 
 

@@ -44,14 +44,13 @@ def test_lan_ips_filters_tun_and_ranks_real_first(monkeypatch):
         def connect(self, addr): pass
         def getsockname(self): return ("198.18.0.1", 0)
 
-    monkeypatch.setattr(lan.socket, "socket", _FakeSock)  # UDP 法给 TUN 假地址
-    monkeypatch.setattr(lan.socket, "getaddrinfo",
-                        lambda *a, **kw: [(None, None, None, "", ("172.17.80.1", 0)),
-                                          (None, None, None, "", ("10.153.154.185", 0)),
-                                          (None, None, None, "", ("100.101.102.103", 0))])
+    monkeypatch.setattr(lan, "_all_if_addrs", lambda: (
+        ["198.18.0.1", "172.17.80.1", "10.153.154.185", "100.101.102.103", "10.153.46.139"], []))
     ips = lan.lan_ips()
-    assert ips == ["10.153.154.185", "100.101.102.103", "172.17.80.1"]
     assert "198.18.0.1" not in ips  # TUN fake-IP 段绝不进二维码
+    assert ips[0] == "10.153.154.185"  # 10.* 真实网卡排最前
+    assert "10.153.46.139" in ips  # 双网卡时 WiFi 地址不能丢
+    assert ips.index("100.101.102.103") < ips.index("172.17.80.1")
 
 
 def test_probe_reachability_prefers_ipv4_when_not_isolated(monkeypatch):

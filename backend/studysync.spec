@@ -28,6 +28,7 @@ a = Analysis(
         "app.main",              # uvicorn.run("app.main:app") 是字符串导入，分析器看不见
         "app.knowledge.models",  # create_all 靠 import 副作用注册表
         "win32timezone",         # pywin32 lazy import：win32cred.CredRead 运行时才加载
+        "psutil",                # V1.5.1 地址发现：枚举全部网卡（双网卡场景必需）
     ] + wr_hidden + wt_hidden + pv_hidden + pn_hidden,
     hookspath=[],
     hooksconfig={},

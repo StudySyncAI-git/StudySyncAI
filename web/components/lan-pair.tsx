@@ -35,28 +35,35 @@ export function useLanPair() {
   const reload = useCallback(() => {
     api<LanInfo>("/system/lan-info").then(async (d) => {
       setInfo(d);
-      // 1) 排除虚拟网卡地址（172.x / 169.254）2) 同类只留第一个
-      // （IPv6 常有临时+稳定两个，只留实际出网的第一个；IPv4 同理）
-      const seen = { ipv4: false, ipv6: false, other: false };
-      const urls = d.urls.filter((u) => {
-        if (/\/\/172\.|\/\/169\.254\./.test(u)) return false;
-        const k = urlKind(u);
-        if (seen[k]) return false;
-        seen[k] = true;
-        return true;
-      });
+      // 排除虚拟/无效地址（172.x 多为 WSL/Hyper-V、169.254 链路本地）；
+      // 不再按类型去重——双网卡（网线+WiFi）时两个 IPv6/IPv4 是不同网段，
+      // 手机连哪个网就得扫哪个码，砍掉一个必然连不上（2026-11-24 实测）。
+      const urls = d.urls.filter((u) => !/\/\/172\.|\/\/169\.254\./.test(u));
       const key = `${urls.join("|")}|${d.token}`;
       if (key === lastKey.current) return;
       lastKey.current = key;
       setQrs([]);
       if (!d.enabled || !urls.length || !d.token) return;
       const QRCode = (await import("qrcode")).default;
-      const built = await Promise.all(urls.map(async (url) => ({
-        url,
-        qr: await QRCode.toDataURL(`${url}/#pair=${d.token}`, { width: 220, margin: 1 }),
-        kind: urlKind(url),
-        label: urlKind(url) === "ipv6" ? "IPv6 直连" : urlKind(url) === "ipv4" ? "IPv4 地址" : "其他地址",
-      })));
+      const built = await Promise.all(urls.map(async (url) => {
+        const kind = urlKind(url);
+        // label 带上网段尾缀：双网卡时区分「网线 2a::」和「WiFi 8000::」
+        let label = kind === "ipv6" ? "IPv6" : kind === "ipv4" ? "IPv4" : "其他";
+        const m = url.match(/\[([0-9a-f:]+)\]|\/\/(\d+\.\d+\.)/i);
+        if (m) {
+          // IPv6 取前 4 段（含网段标识 2a/8000），IPv4 取前三段
+          const seg = m[1]
+            ? (() => { const p = m[1].split(":"); return p.filter(Boolean).slice(0, 4).join(":") + "::"; })()
+            : m[2] + "x";
+          label += ` · ${seg}`;
+        }
+        return {
+          url,
+          qr: await QRCode.toDataURL(`${url}/#pair=${d.token}`, { width: 220, margin: 1 }),
+          kind,
+          label,
+        };
+      }));
       setQrs(built);
     }).catch(() => {});
   }, []);
