@@ -11,21 +11,19 @@ import json
 import logging
 import threading
 import time
+from datetime import UTC
 
 from fastapi import APIRouter, Request
-from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
 
 from app.core.config import get_settings
-from app.core.settings_service import effective_settings
+from app.core.settings_service import SETTINGS_WHITELIST, effective_settings
 from app.db import make_session
 from app.models import Course, ParseRecord, SourceTask, SyncRecord, TodoTask, UserSetting
 
 router = APIRouter(prefix="/api")
 
 # ---------------- 设置（.env 基线 + user_settings 覆盖） ----------------
-
-from app.core.settings_service import SETTINGS_WHITELIST  # noqa: E402,F401
 
 
 def _overrides(db) -> dict:
@@ -148,6 +146,13 @@ def health() -> dict:
     }
 
 
+@router.get("/system/poll-progress")
+def poll_progress() -> dict:
+    """当前采集轮次的阶段/百分比；前端「立即采集」期间轮询展示。"""
+    from app.sync.progress import snapshot
+    return snapshot()
+
+
 @router.get("/dashboard")
 def dashboard() -> dict:
     db = make_session()
@@ -158,9 +163,43 @@ def dashboard() -> dict:
 
     by_status: dict[str, int] = dict(db.execute(
         select(SourceTask.status, func.count()).group_by(SourceTask.status)).all())
-    upcoming = db.scalars(
+
+    def _raw(t) -> dict:
+        try:
+            return json.loads(t.raw_json or "{}")
+        except (ValueError, TypeError):
+            return {}
+
+    def _recent(t) -> dict:
+        raw = _raw(t)
+        payload = raw.get("raw_payload") or {}
+        return {
+            "id": t.id, "title": t.title, "item_type": t.item_type,
+            "status": t.status,
+            "course": names.get(t.course_id, "") if t.course_id else "",
+            "due_at": raw.get("due_at"),
+            "url": raw.get("url"),
+            # V1.5.5：进度存放在 CanonicalTask.raw_payload 里；只给作业下发，
+            # 考试/测验即使历史数据带 progress 也不展示。
+            "progress": (payload.get("progress") or raw.get("progress")
+                         if t.item_type == "homework" else None),
+        }
+
+    # 「最近同步」按截止时间由近及远展示（无截止沉底），不再按最近活动排序。
+    # V1.5.9：Top-12 下推到 SQL（此前把全部 synced 行取回内存排序），课程名一次批量取。
+    upcoming = list(db.scalars(
         select(SourceTask).where(SourceTask.status == "synced")
-        .order_by(SourceTask.last_seen_at.desc()).limit(50)).all()
+        .order_by(*_due_order()).limit(12)).all())
+    recent_done = list(db.scalars(select(SourceTask).where(
+        SourceTask.status.in_(["submitted", "ended"]))
+        .order_by(SourceTask.last_seen_at.desc()).limit(10)).all())
+    recent_deleted = list(db.scalars(select(SourceTask).where(
+        SourceTask.status == "deleted")
+        .order_by(SourceTask.last_seen_at.desc()).limit(10)).all())
+    cids = {t.course_id for t in (*upcoming, *recent_done, *recent_deleted) if t.course_id}
+    names = dict(db.execute(
+        select(Course.id, Course.name).where(Course.id.in_(cids))).all()) if cids else {}
+
     # 最近一次成功轮询
     last_poll = db.scalar(select(func.max(SyncRecord.created_at)))
     return {
@@ -171,27 +210,17 @@ def dashboard() -> dict:
         "sync_failed": count(select(SyncRecord.id).where(SyncRecord.status == "failed")),
         "manual_queue": by_status.get("manual_required", 0),
         "by_status": by_status,
-        "recent_synced": [{
-            "id": t.id, "title": t.title, "item_type": t.item_type,
-            "status": t.status,
-            "course": (db.get(Course, t.course_id).name if t.course_id else ""),
-            "due_at": (json.loads(t.raw_json or "{}").get("due_at") if t.raw_json else None),
-            "url": (json.loads(t.raw_json or "{}").get("url") if t.raw_json else None),
-        } for t in upcoming[:12]],
+        "recent_synced": [_recent(t) for t in upcoming],
         "recent_done": [{
             "id": t.id, "title": t.title, "item_type": t.item_type,
             "status": t.status,
-            "course": (db.get(Course, t.course_id).name if t.course_id else ""),
-        } for t in db.scalars(select(SourceTask).where(
-            SourceTask.status.in_(["submitted", "ended"]))
-            .order_by(SourceTask.last_seen_at.desc()).limit(10)).all()],
+            "course": names.get(t.course_id, "") if t.course_id else "",
+        } for t in recent_done],
         "recent_deleted": [{
             "id": t.id, "title": t.title, "item_type": t.item_type,
             "status": t.status,
-            "course": (db.get(Course, t.course_id).name if t.course_id else ""),
-        } for t in db.scalars(select(SourceTask).where(
-            SourceTask.status == "deleted")
-            .order_by(SourceTask.last_seen_at.desc()).limit(10)).all()],
+            "course": names.get(t.course_id, "") if t.course_id else "",
+        } for t in recent_deleted],
         "last_sync_at": str(last_poll) if last_poll else None,
     }
 
@@ -201,7 +230,6 @@ def dashboard() -> dict:
 @router.get("/ai/status")
 def ai_status() -> dict:
     from app.core import security
-    from app.parser.llm import LLMClient
 
     db = make_session()
     s = effective_settings(db)
@@ -287,19 +315,21 @@ def ai_test() -> dict:
 
 @router.get("/kb/courses")
 def kb_courses() -> list[dict]:
-    """课程 + 知识库入库状态"""
+    """课程 + 知识库入库状态（V1.5.9：文档数/切片数改为一次 GROUP BY，去掉 N+1）"""
     from sqlalchemy import func as _f
 
     from app.knowledge.models import KbDocument
     db = make_session()
+    agg = {cid: (docs or 0, chunks or 0) for cid, docs, chunks in db.execute(
+        select(KbDocument.course_id, _f.count(), _f.coalesce(_f.sum(KbDocument.chunk_count), 0))
+        .group_by(KbDocument.course_id)).all()}
     out = []
     for c in db.scalars(select(Course).where(
             Course.provider == "chaoxing",
-            Course.provider_course_id.notlike(r"\_%"))).all():
-        docs = db.scalar(select(_f.count()).select_from(KbDocument).where(
-            KbDocument.course_id == c.id)) or 0
-        chunks = db.scalar(select(_f.sum(KbDocument.chunk_count)).where(
-            KbDocument.course_id == c.id)) or 0
+            # autoescape 必须：不带 ESCAPE 时 SQLite 不认 "\"，"\_%" 退化成
+            # "任意单字符 + 任意串" → notlike 恒真，伪课程（_notices/_nc:…）全混进来
+            ~Course.provider_course_id.startswith("_", autoescape=True))).all():
+        docs, chunks = agg.get(c.id, (0, 0))
         out.append({"id": c.id, "name": c.name, "teacher": c.teacher,
                     "documents": docs, "chunks": chunks})
     return out
@@ -354,10 +384,11 @@ def kb_ask(body: dict) -> dict:
 @router.post("/poll")
 def trigger_poll() -> dict:
     t0 = time.time()
-    from app.sync.pipeline import poll_once
+    from app.sync.pipeline import poll_once_guarded
 
-    stats = poll_once(make_session(), get_settings())
+    stats = poll_once_guarded(make_session(), get_settings())
     stats["elapsed_s"] = round(time.time() - t0, 1)
+    _progress_invalidate()   # 采集完看板要回源，别吃旧缓存
     return stats
 
 
@@ -365,28 +396,65 @@ def trigger_poll() -> dict:
 
 # ---------------- 课程进度看板（V1.4，只读） ----------------
 
+_PROGRESS_TTL_S = 90.0
+_progress_cache: dict = {"at": 0.0, "hw": [], "exams": [], "ok": False}
+_progress_lock = threading.Lock()
+
+
+def _progress_live(force: bool = False) -> tuple[list, list, bool]:
+    """看板用的两个实时只读请求（作业提交状态 + 考试列表），TTL 内复用。
+
+    返回 (hw, exams, cached)。任一请求抛异常（会话过期等）则降级为空列表，
+    且**不写缓存**——避免把"会话过期"的结果缓存住，恢复后还要干等 TTL。
+    """
+    def _fresh() -> bool:
+        if _progress_cache["ok"] and time.time() - _progress_cache["at"] < _PROGRESS_TTL_S:
+            return True
+        return False
+
+    if not force and _fresh():
+        return _progress_cache["hw"], _progress_cache["exams"], True
+    with _progress_lock:                      # 多标签页同时打开只打一轮请求
+        if not force and _fresh():
+            return _progress_cache["hw"], _progress_cache["exams"], True
+        from app.providers.chaoxing.client import ChaoxingHTTP
+        from app.providers.chaoxing.exams import fetch_exams
+        from app.providers.chaoxing.homework import fetch_homework_status
+
+        http = ChaoxingHTTP()
+        ok = True
+        try:
+            hw = fetch_homework_status(http)  # 1 请求：全部作业+提交状态
+        except Exception:                     # noqa: BLE001  会话过期等：看板降级
+            hw, ok = [], False
+        try:
+            exams = fetch_exams(http)         # 1 请求：考试列表
+        except Exception:                     # noqa: BLE001
+            exams, ok = [], False
+        _progress_cache.update(at=time.time(), hw=hw, exams=exams, ok=ok)
+        return hw, exams, False
+
+
+def _progress_invalidate() -> None:
+    """手动/定时采集结束后调用：下一看板请求强制回源。"""
+    _progress_cache["ok"] = False
+
+
 @router.get("/progress/courses")
-def progress_courses() -> dict:
+def progress_courses(force: bool = False) -> dict:
     """每门课的进度概览：作业提交率（all-task 实时）+ 未交考试 + 缓存的章节扫描。
 
     作业/考试两个实时统计各花 1 个只读请求；章节任务点统计要逐知识点扫描
     （约 1 分钟/课），由 POST /progress/scan/{id} 按需触发并缓存。
+
+    V1.5.9：两个实时请求加 TTL 缓存（默认 90s）——此前每打开/刷新一次看板
+    就打 2 个学习通请求，页面来回切也在反复打。`?force=true` 跳过缓存，
+    手动采集结束后会自动失效（见 trigger_poll）。
     """
-    from app.providers.chaoxing.client import ChaoxingHTTP
-    from app.providers.chaoxing.exams import fetch_exams
-    from app.providers.chaoxing.homework import fetch_homework_status
     from app.providers.chaoxing.progress import load_scan
 
+    hw, exams, cached = _progress_live(force)
     db = make_session()
-    http = ChaoxingHTTP()
-    try:
-        hw = fetch_homework_status(http)      # 1 请求：全部作业+提交状态
-    except Exception:                         # noqa: BLE001  会话过期等：看板降级
-        hw = []
-    try:
-        exams = fetch_exams(http)             # 1 请求：考试列表
-    except Exception:                         # noqa: BLE001
-        exams = []
 
     # 作业按真课程 ID 分组（all-task 带 courseId/classId，能精确挂课）
     hw_by_course: dict[str, dict] = {}
@@ -408,14 +476,14 @@ def progress_courses() -> dict:
                                          {"submitted": 0, "pending": 0}),
             "scan": load_scan(db, c.id),
         })
-    return {"courses": out, "exams_pending": exams_pending}
+    return {"courses": out, "exams_pending": exams_pending, "cached": cached}
 
 
 @router.post("/progress/scan/{course_id}")
 def progress_scan(course_id: int) -> dict:
     """按课扫描章节任务点统计（约 1 分钟，前端需提示耗时）。"""
     from app.providers.chaoxing.client import ChaoxingHTTP
-    from app.providers.chaoxing.progress import load_scan, save_scan, scan_course
+    from app.providers.chaoxing.progress import save_scan, scan_course
 
     db = make_session()
     c = db.get(Course, course_id)
@@ -431,20 +499,28 @@ def progress_scan(course_id: int) -> dict:
 
 @router.get("/courses")
 def list_courses() -> list[dict]:
+    """课程列表 + 每门课的任务类型计数。
+
+    V1.5.9：计数改为一次 GROUP BY（此前每门课一条 SQL，课程多时 N+1）。
+    """
     db = make_session()
+    counts: dict[int, dict[str, int]] = {}
+    for cid, itype, n in db.execute(
+            select(SourceTask.course_id, SourceTask.item_type, func.count())
+            .group_by(SourceTask.course_id, SourceTask.item_type)).all():
+        if cid is not None:
+            counts.setdefault(cid, {})[itype] = n
     out = []
     for c in db.scalars(select(Course).order_by(Course.provider,
                                                 Course.provider_course_id)).all():
-        counts: dict[str, int] = dict(db.execute(
-            select(SourceTask.item_type, func.count())
-            .where(SourceTask.course_id == c.id).group_by(SourceTask.item_type)).all())
+        cc = counts.get(c.id, {})
         out.append({
             "id": c.id, "name": c.name, "teacher": c.teacher,
             "provider": c.provider,
             "provider_course_id": c.provider_course_id, "clazz_id": c.clazz_id,
             "sync_enabled": c.sync_enabled,
-            "task_counts": counts,
-            "total_tasks": sum(counts.values()),
+            "task_counts": cc,
+            "total_tasks": sum(cc.values()),
             "last_seen_at": str(c.last_seen_at),
         })
     return out
@@ -464,11 +540,43 @@ def update_course(course_id: int, body: dict) -> dict:
 
 # ---------------- 任务 ----------------
 
+
+def _due_order() -> tuple:
+    """待办默认排序的 SQL ORDER BY 子句（V1.5.9：排序/分页下推，不再内存排序）。
+
+    语义：截止由近及远，无截止沉底，同级按最近活动 / id 倒序稳定。
+    截止时间在 raw_json 里：julianday(json_extract(...)) 还原成数值，
+    Z / +08:00 / 无时区都按 UTC，非法值 → NULL 沉底。
+    julianday 只保留毫秒，所以同一毫秒内再比原始字符串——实测真实库里有
+    due_at 只差 134 微秒的两条作业（3-1作业 / 第二章综合作业），不加会排反。
+    字符串键先剥掉结尾的 Z：否则 "…09:00:00Z" 会排在 "…09:00:00.000001Z"
+    之后（'.' < 'Z'），与真实先后相反。
+    已知取舍：同一时刻的两种写法（Z 与 +08:00）数值相同 → 由字符串定序，
+    不再跟 Python 版一样落到 last_seen_at（真实库全为 Z 写法，不受影响）。
+    """
+    from sqlalchemy import case
+
+    raw = func.json_extract(SourceTask.raw_json, "$.due_at")
+    valid = func.json_valid(SourceTask.raw_json)      # 非法 JSON 直接短路，避免 json_extract 报错
+    num = case((valid, func.julianday(raw)), else_=None)
+    # 字符串键只在数值可解析时参与；无截止 / 非法值一律 NULL → 落到 last_seen_at / id
+    txt = case((valid, case((func.julianday(raw).is_not(None),
+                            func.replace(raw, "Z", "")), else_=None)), else_=None)
+    return (num.is_(None), num.asc(), txt.asc(),
+            SourceTask.last_seen_at.desc(), SourceTask.id.desc())
+
+
 @router.get("/tasks")
 def list_tasks(status: str = "", item_type: str = "", course_id: int = 0,
                q: str = "", page: int = 1, page_size: int = 20) -> dict:
-    """任务分页列表（服务端过滤 + 分页）。"""
+    """任务分页列表（服务端过滤 + 截止升序分页，缺截止的排最后）。
+
+    V1.5.9：排序与分页全部下推到 SQL（见 _due_order）——此前是把全部行取回内存
+    再 sort + 切片，任务多了白拉全表；页内再逐行查 TodoTask / Course（N+1）。
+    """
     import math
+
+    from sqlalchemy import or_
 
     db = make_session()
     cond = []
@@ -480,8 +588,6 @@ def list_tasks(status: str = "", item_type: str = "", course_id: int = 0,
         cond.append(SourceTask.course_id == course_id)
     if q:
         # 双字段匹配：标题 + 课程名（搜「计算机」要能命中「计算机导论A」的作业）
-        from sqlalchemy import or_
-
         like = f"%{q}%"
         cond.append(or_(SourceTask.title.like(like), Course.name.like(like)))
     base = select(SourceTask)
@@ -490,17 +596,24 @@ def list_tasks(status: str = "", item_type: str = "", course_id: int = 0,
     if cond:
         base = base.where(*cond)
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
-    # 活跃优先：待同步/已同步 > 待确认 > 已入库 > 已提交/结束 > 其余；同级按最近活动
-    from sqlalchemy import case
-    prio = case({"synced": 0, "queued": 0, "manual_required": 1, "recorded": 2,
-                 "submitted": 3, "ended": 3, "withdrawn": 4, "retry_exhausted": 4,
-                 "ignored": 5, "superseded": 6}, value=SourceTask.status)
-    rows = db.scalars(base.order_by(prio, SourceTask.last_seen_at.desc())
-                      .offset((page - 1) * page_size).limit(page_size)).all()
+
+    page = max(1, page)
+    page_size = max(1, min(page_size, 200))
+    rows = list(db.scalars(
+        base.order_by(*_due_order())
+        .offset((page - 1) * page_size).limit(page_size)).all())
+
+    # 批量取关联（避免每行 2 次查询）
+    ids = [t.id for t in rows]
+    todo_map = dict(db.execute(
+        select(TodoTask.source_task_id, TodoTask.remote_status)
+        .where(TodoTask.source_task_id.in_(ids))).all()) if ids else {}
+    cids = {t.course_id for t in rows if t.course_id}
+    course_name = dict(db.execute(
+        select(Course.id, Course.name).where(Course.id.in_(cids))).all()) if cids else {}
+
     out = []
     for t in rows:
-        m = db.execute(select(TodoTask).where(
-            TodoTask.source_task_id == t.id)).scalar_one_or_none()
         try:
             data = json.loads(t.raw_json or "{}")
         except json.JSONDecodeError:
@@ -508,10 +621,10 @@ def list_tasks(status: str = "", item_type: str = "", course_id: int = 0,
         out.append({
             "id": t.id, "title": t.title, "item_type": t.item_type,
             "status": t.status, "provider": t.provider,
-            "course": (db.get(Course, t.course_id).name if t.course_id else ""),
+            "course": course_name.get(t.course_id, "") if t.course_id else "",
             "due_at": data.get("due_at"), "url": data.get("url"),
             "recurrence": t.recurrence or "",
-            "remote_status": m.remote_status if m else None,
+            "remote_status": todo_map.get(t.id),
             "last_changed_at": str(t.last_changed_at) if t.last_changed_at else None,
         })
     return {"total": total, "page": page, "pages": max(1, math.ceil(total / page_size)),
@@ -561,7 +674,8 @@ def task_custom(body: dict) -> dict:
     title = str(body.get("title") or "").strip()
     if not title:
         return {"error": "标题不能为空"}
-    from datetime import datetime, timezone
+    from datetime import datetime
+
     from app.providers.chaoxing.mapper import BJ
     due_at = None
     raw_due = str(body.get("due_at") or "").strip()
@@ -569,7 +683,7 @@ def task_custom(body: dict) -> dict:
         t = raw_due.replace(" ", "T")
         for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
             try:
-                due_at = datetime.strptime(t, fmt).replace(tzinfo=BJ).astimezone(timezone.utc)
+                due_at = datetime.strptime(t, fmt).replace(tzinfo=BJ).astimezone(UTC)
                 break
             except ValueError:
                 continue
@@ -811,9 +925,9 @@ def task_restore(st_id: int) -> dict:
 @router.post("/tasks/{st_id}/resync")
 def task_resync(st_id: int) -> dict:
     """按 raw_json 重建任务重推（人工修正入口）。"""
-    from app.sync.engine import SyncEngine
-    from app.sync.graph_client import GraphError, GraphClient
     from app.schemas.canonical import CanonicalCourse, CanonicalTask
+    from app.sync.engine import SyncEngine
+    from app.sync.graph_client import GraphClient, GraphError
 
     s = get_settings()
     db = make_session()
@@ -917,7 +1031,6 @@ def _cx_login_worker() -> None:
     from app.providers.chaoxing import ChaoxingProvider
     from app.providers.chaoxing.client import ChaoxingHTTP
 
-    s = get_settings()
     provider = ChaoxingProvider(ChaoxingHTTP(min_interval=1.5))
 
     def on_qr(qr) -> None:
@@ -944,6 +1057,12 @@ def _cx_login_worker() -> None:
             prof = refresh_cx_profile() or {}
         except Exception as e:  # noqa: BLE001
             log.warning("授权后抓取资料失败（忽略）: %s", e)
+        # V1.5.8：清掉上一轮残留的「会话已过期」，否则首页横幅会挂到下次采集
+        try:
+            from app.sync.progress import clear_error
+            clear_error()
+        except Exception:  # noqa: BLE001
+            pass
     with _cx_lock:
         _cx_state["status"] = "success" if ok else "failed"
         _cx_state["qr_b64"] = ""
@@ -969,10 +1088,32 @@ def cx_qr_poll() -> dict:
 
 
 @router.get("/auth/chaoxing/status")
-def cx_status() -> dict:
+def cx_status(verify: bool = False) -> dict:
+    """学习通登录状态。
+
+    has_session 只看 cookie 在不在——过期了也返回 true，登录页因此长期显示
+    「已登录」误导判断（V1.5.8）。session_expired 额外给出「最近一轮采集是否
+    因会话过期失败」，零成本；verify=true 则真的打一次探活请求确认。
+    """
     from app.providers.chaoxing.client import ChaoxingHTTP
+    from app.providers.chaoxing.homework import MOBILE_UA, URL_ALL_TASK
     from app.sync.profile import cx_profile
-    return {"has_session": ChaoxingHTTP().has_session(),
+    from app.sync.progress import snapshot
+    http = ChaoxingHTTP()
+    has_session = http.has_session()
+    err = snapshot().get("last_error") or {}
+    expired = err.get("kind") == "login_expired"
+    if verify and has_session:
+        # 必须探业务接口：is_healthy() 只打 i.chaoxing.com/base，部分过期时它
+        # 仍然健康（实测 True），而作业/考试接口早已 302 到登录页。
+        try:
+            http.get(URL_ALL_TASK, headers={"User-Agent": MOBILE_UA})
+            expired = False
+        except Exception:  # noqa: BLE001 — LoginExpiredError / 反爬等都算不可用
+            expired = True
+    return {"has_session": has_session,
+            "session_expired": expired,
+            "last_error": err or None,
             "profile": cx_profile(make_session())}
 
 
@@ -1129,7 +1270,7 @@ def center_task_due(body: dict) -> dict:
     """拖拽改期（local 任务）：改写 raw_json 的 due_at，有映射则重推 To Do。
     body: {st_id, due_date: "YYYY-MM-DD" 或 ""（清空）}。
     仅手动/导入任务可改——学习通任务的截止以老师设置为准（下次轮询会还原）。"""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from app.providers.chaoxing.mapper import BJ
     from app.schemas.canonical import CanonicalCourse, CanonicalTask
@@ -1164,7 +1305,7 @@ def center_task_due(body: dict) -> dict:
     raw = json.loads(st.raw_json or "{}") or {}
     raw["due_at"] = (
         datetime.strptime(due_date, "%Y-%m-%d")
-        .replace(hour=23, minute=59, tzinfo=BJ).astimezone(timezone.utc).isoformat()
+        .replace(hour=23, minute=59, tzinfo=BJ).astimezone(UTC).isoformat()
         if due_date else None
     )
     st.raw_json = json.dumps(raw, ensure_ascii=False)
@@ -1224,7 +1365,7 @@ def center_todo_update(body: dict) -> dict:
 def center_todo_import(body: dict) -> dict:
     """把一个 To Do 列表的任务导入本地库（手机端随手建的待办 → 本地追踪/提醒/重复）。
     body: {list_id}；已完成与已映射的自动跳过，幂等可重复执行。"""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from app.providers.chaoxing.mapper import BJ
     from app.schemas.canonical import CanonicalTask
@@ -1273,7 +1414,7 @@ def center_todo_import(body: dict) -> dict:
         if dd:
             try:
                 due = (datetime.strptime(dd[:10], "%Y-%m-%d")
-                       .replace(hour=23, minute=59, tzinfo=BJ).astimezone(timezone.utc))
+                       .replace(hour=23, minute=59, tzinfo=BJ).astimezone(UTC))
             except ValueError:
                 due = None
         ct = CanonicalTask(

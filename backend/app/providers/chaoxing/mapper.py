@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 BJ = timezone(timedelta(hours=8))
 
@@ -21,7 +21,7 @@ def bj_to_utc(text: str) -> datetime | None:
         return None
     y, mo, d, h, mi, s = m.groups()
     local = datetime(int(y), int(mo), int(d), int(h), int(mi), int(s or 0), tzinfo=BJ)
-    return local.astimezone(timezone.utc)
+    return local.astimezone(UTC)
 
 
 def bj_noyear_to_utc(text: str, reference: datetime) -> datetime | None:
@@ -41,4 +41,4 @@ def bj_noyear_to_utc(text: str, reference: datetime) -> datetime | None:
         return None
     if (local - ref).days < -30:  # 明显早于参考 → 跨年，取下一年
         local = local.replace(year=ref.year + 1)
-    return local.astimezone(timezone.utc)
+    return local.astimezone(UTC)

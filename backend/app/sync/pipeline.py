@@ -8,18 +8,25 @@
 """
 from __future__ import annotations
 
+import json
 import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models import Course, SourceTask
+from app.models import Course, ParseRecord, SourceTask, UserSetting, utcnow
 from app.providers.base import AntiSpiderError, LoginExpiredError
 from app.providers.chaoxing import ChaoxingProvider
 from app.providers.chaoxing.client import ChaoxingHTTP
+from app.providers.chaoxing.homework_progress import refresh_homework_progress
 from app.schemas.canonical import CanonicalCourse, CanonicalTask
-from app.sync.engine import SyncEngine
+from app.sync import progress as prog
+from app.sync.engine import SyncEngine, _direct_url_rank, content_hash
 from app.sync.graph_client import GraphClient
 
 log = logging.getLogger("sync.pipeline")
@@ -112,6 +119,46 @@ def enrich_notice(task: CanonicalTask, llm, settings: Settings):
     return task, a, v
 
 
+# AI 调用节流：同一条通知失败后冷却 6 小时再试，超过 7 天的旧通知不再分析。
+# 实测（2026-11-28）：不节流时每轮都对同一批旧通知重新请求 LLM，
+# 网关 502 时一条通知串行重试两次 = 20 秒纯等待，整轮采集被拖到 40~60 秒。
+AI_ATTEMPT_KEY = "ai_attempts"
+AI_COOLDOWN = timedelta(hours=6)
+AI_MAX_AGE = timedelta(days=7)
+
+
+def _ai_key(t) -> str:
+    return t.provider_item_id or f"{t.title}|{t.publish_at}"
+
+
+def _load_ai_attempts(db: Session) -> dict[str, str]:
+    row = db.get(UserSetting, AI_ATTEMPT_KEY)
+    if row is None or not row.value:
+        return {}
+    try:
+        attempts = json.loads(row.value)
+    except (ValueError, TypeError):
+        return {}
+    cutoff = datetime.now(UTC) - AI_MAX_AGE
+    kept = {}
+    for k, v in attempts.items():
+        try:
+            ts = datetime.fromisoformat(v)
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=UTC)
+        except (ValueError, TypeError):
+            continue
+        if ts >= cutoff:
+            kept[k] = v
+    return kept
+
+
+def _save_ai_attempts(db: Session, attempts: dict[str, str]) -> None:
+    db.merge(UserSetting(key=AI_ATTEMPT_KEY, value=json.dumps(attempts),
+                         updated_at=utcnow()))
+    db.commit()
+
+
 def exam_pending_whitelist(db: Session, engine, all_tasks: list[CanonicalTask]) -> int:
     """考试未交白名单（V1.2.7，用户规则）：开考后、窗口未结束的考试型任务
     若不在考试列表的任何一行 → 已交卷。
@@ -121,16 +168,16 @@ def exam_pending_whitelist(db: Session, engine, all_tasks: list[CanonicalTask]) 
     一种解释。刚发布未开考的通知源考试不处理（门户可能还没上架）；
     窗口已过的交给过期传播。返回标记条数。
     """
+    from datetime import datetime as _dt
     from json import loads as _loads
-    from datetime import datetime as _dt, timezone as _tz
     examlist_titles = {_norm_title(t.title) for t in all_tasks
                        if t.provider_item_id.startswith("examlist:")}
-    now = _dt.now(_tz.utc)
+    now = _dt.now(UTC)
 
     def _iso(v):
         try:
             d = _dt.fromisoformat(v)
-            return d if d.tzinfo else d.replace(tzinfo=_tz.utc)
+            return d if d.tzinfo else d.replace(tzinfo=UTC)
         except (ValueError, TypeError):
             return None
 
@@ -164,7 +211,6 @@ def retire_legacy_mwork(db: Session, engine) -> int:
     规则：同课程名族存在同名孪生 → 让位（映射按需迁移给孪生，否则完成待办）；
     独行（无孪生）保留不动（作为静态待办仍有意义）。返回清退数。
     """
-    import json
     from app.models import TodoTask
     from app.sync.engine import course_family
     n = 0
@@ -208,6 +254,7 @@ def propagate_task_urls(db: Session, all_tasks: list[CanonicalTask],
     同名同族、仍活跃但没有链接的行（通知源几乎都带不了链接）。返回补链数。
     """
     import json
+
     from app.sync.engine import course_family
     n = 0
     for t in all_tasks:
@@ -239,6 +286,105 @@ def propagate_task_urls(db: Session, all_tasks: list[CanonicalTask],
     return n
 
 
+def backfill_exam_urls(db: Session, all_tasks: list[CanonicalTask],
+                       course_list) -> int:
+    """V1.5.8：把本轮采到的考试/测验链接回填给库里缺链接的活跃行。
+
+    匹配顺序：provider_item_id 完全相同（examlist 身份稳定）→ 同标题且同课程族
+    （通知源 twin，id 不同但指同一场考试）。只升级链接质量，不把 examnotes
+    降级成通知详情。返回补链条数。
+    """
+    from app.sync.engine import course_family
+
+    fresh = [t for t in all_tasks
+             if t.url and t.item_type in ("exam", "quiz")]
+    by_id = {t.provider_item_id: t for t in fresh}
+    if not fresh:
+        return 0
+    n = 0
+    for st in db.scalars(select(SourceTask).where(
+            SourceTask.provider == "chaoxing",
+            SourceTask.item_type.in_(["exam", "quiz"]),
+            SourceTask.status.in_(["synced", "recorded"]))).all():
+        try:
+            dj = json.loads(st.raw_json or "{}")
+        except ValueError:
+            continue
+        old_url = dj.get("url") or ""
+        donor = by_id.get(st.provider_item_id)
+        if donor is None:
+            sc = db.get(Course, st.course_id)
+            for cand in fresh:
+                if cand.title != st.title:
+                    continue
+                c, _ = resolve_course(db, course_list, cand)
+                anchor = getattr(c, "name", "")
+                if (not anchor or sc is None
+                        or course_family(sc.name, anchor)
+                        or sc.provider_course_id.startswith("_")):
+                    donor = cand
+                    break
+        if donor is None or _direct_url_rank(donor.url) <= _direct_url_rank(old_url):
+            continue
+        dj["url"] = donor.url
+        st.raw_json = json.dumps(dj, ensure_ascii=False)
+        try:
+            st.content_hash = content_hash(CanonicalTask.model_validate(dj))
+        except Exception:  # noqa: BLE001  补链不因载荷异常失败
+            pass
+        n += 1
+        log.info("[补链] %s ← %s", st.title,
+                 "考试列表 examnotes" if "examnotes" in donor.url else "通知详情")
+    if n:
+        db.commit()   # 必须落盘：后面若没有别的写操作，本轮补链会随会话结束丢失
+    return n
+
+
+def propagate_homework_progress(db: Session, all_tasks: list[CanonicalTask],
+                                course_list) -> int:
+    """把作业列表源的答题卡进度补给同族幸存者（V1.5.5）。
+
+    同一作业常同时有通知源（强源，用户看到的那条）和 work: 作业列表源
+    （弱源，被判重复后标 superseded）。进度只从作业页读到弱源行上，
+    不传播的话首页那条强源待办永远没有进度条。
+    """
+    from app.sync.engine import course_family
+
+    n = 0
+    for t in all_tasks:
+        if t.item_type != "homework":
+            continue
+        progress = (t.raw_payload or {}).get("progress")
+        if not progress or not t.url or "workId=" not in t.url:
+            continue
+        c, _ = resolve_course(db, course_list, t)
+        anchor_name = getattr(c, "name", "") or ""
+        if not anchor_name:
+            continue
+        for st in db.scalars(select(SourceTask).where(
+                SourceTask.title == t.title,
+                SourceTask.item_type == "homework",
+                SourceTask.status.in_(["synced", "recorded"]))).all():
+            try:
+                dj = json.loads(st.raw_json or "{}")
+            except ValueError:
+                continue
+            rp = dj.get("raw_payload") or {}
+            if rp.get("progress") == progress:
+                continue
+            sc = db.get(Course, st.course_id)
+            if sc is None or not course_family(sc.name, anchor_name):
+                continue
+            rp["progress"] = progress
+            dj["raw_payload"] = rp
+            st.raw_json = json.dumps(dj, ensure_ascii=False)
+            db.commit()
+            n += 1
+            log.info("[进度补链] %s ← 作业答题卡 %s/%s", st.title,
+                     progress.get("answered"), progress.get("total"))
+    return n
+
+
 def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
               llm=None) -> dict:
     # 生效配置 = .env + 设置页覆盖（AI 开关/模型/频率等界面改动即刻作用）
@@ -248,6 +394,7 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
     #   ③ 老师手写·已读（isread=1，用户在学习通看过了）→ 一律静默（status=viewed，
     #      不建任务、不提醒、不在默认列表出现）——「已经看过的就不要再来了」
     from app.core.settings_service import effective_settings
+    prog.start("连接学习通")
     settings = effective_settings(db, settings)
     provider = ChaoxingProvider(
         ChaoxingHTTP(min_interval=settings.http_min_interval))
@@ -259,12 +406,17 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         llm = candidate if candidate.available else None
     stats: dict = {"tasks": 0, "created": 0, "updated": 0, "skipped": 0,
                    "recorded": 0, "errors": 0, "requests": 0,
-                   "ai_parsed": 0, "ai_manual": 0, "viewed": 0}
+                   "ai_parsed": 0, "ai_manual": 0, "viewed": 0,
+                   "timings_s": {}}
+    timings = stats["timings_s"]
     try:
+        t0 = time.time()
         if not provider.is_healthy():
             stats["error"] = "login_expired"
+            prog.fail("学习通会话过期，请重新扫码", kind="login_expired")
             log.warning("学习通会话过期，本轮跳过（等待人工重新扫码）")
             return stats
+        prog.update("读取课程列表")
         course_list = provider.fetch_courses()
         for c in course_list:
             engine.upsert_course(c)
@@ -276,13 +428,91 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
             SourceTask.item_type == "notice")) or 0
         pages = settings.notice_pages if notice_rows > 0 else 5
         stats["backfill"] = pages > 1
-        all_tasks = provider.fetch_tasks(notice_pages=pages)
-        for raw_task in all_tasks:
+        prog.update("读取通知 / 消息 / 作业列表")
+        from app.core.settings_service import read_overrides
+        extra_ai_urls = str(read_overrides(db).get("ai_practice_urls") or "")
+        all_tasks = provider.fetch_tasks(notice_pages=pages,
+                                         extra_ai_urls=extra_ai_urls)
+        stats["ai_practice"] = sum(1 for t in all_tasks
+                                   if t.provider_item_id.startswith("aipractice:"))
+        prog.update("识别 AI 实践作业", message=f"共 {len(all_tasks)} 条候选")
+        # V1.5.5：作业答题卡进度（只读作业页右侧 answerSheet，考试/测验不读取）。
+        # 10 分钟缓存，单条失败降级为旧值，不拖垮整轮采集。
+        prog.update("刷新作业答题卡进度")
+        stats["progress"] = refresh_homework_progress(db, provider.http, all_tasks)
+        timings["fetch"] = round(time.time() - t0, 1)
+
+        # ---- AI 预分析：只处理新通知；已分析过的、失败仍在冷却期内的、过期的都跳过 ----
+        # 原先在下面的 push 循环里对每条手写通知同步调用 LLM——同一条通知每轮都会被
+        # 重新分析，网关故障时整轮采集被拖到 40~60 秒。现在并发分析且按通知去重。
+        flags = [(t.item_type == "notice"
+                  and t.raw_payload.get("sender") not in ("学习通知", ""),
+                  bool(t.raw_payload.get("viewed"))) for t in all_tasks]
+        ai_results: dict[int, tuple] = {}
+        stats["ai_skipped"] = 0
+        if llm is not None:
+            prog.update("AI 分析新通知")
+            now_utc = datetime.now(UTC)
+            analyzed = {row[0] for row in db.execute(select(
+                SourceTask.provider_item_id).join(
+                    ParseRecord, ParseRecord.source_task_id == SourceTask.id).where(
+                        ParseRecord.verdict.in_(("accepted", "manual_required"))))}
+            attempts = _load_ai_attempts(db)
+
+            def _needs_ai(i: int) -> bool:
+                t = all_tasks[i]
+                if not flags[i][0] or flags[i][1]:
+                    return False
+                key = _ai_key(t)
+                if key in analyzed:
+                    return False                     # 已成功分析过，永不重复
+                last = attempts.get(key)
+                if last:
+                    try:
+                        ts = datetime.fromisoformat(last)
+                        if ts.tzinfo is None:
+                            ts = ts.replace(tzinfo=UTC)
+                    except (ValueError, TypeError):
+                        ts = None
+                    if ts and now_utc - ts < AI_COOLDOWN:
+                        return False                 # 上次失败，冷却中
+                pub = t.publish_at
+                if pub:
+                    if pub.tzinfo is None:
+                        pub = pub.replace(tzinfo=UTC)
+                    if now_utc - pub > AI_MAX_AGE:
+                        return False                 # 太旧，不再分析
+                return True
+
+            need = [i for i in range(len(all_tasks)) if _needs_ai(i)]
+            stats["ai_skipped"] = sum(
+                1 for i, (teacher, viewed) in enumerate(flags)
+                if teacher and not viewed and i not in need)
+            if need:
+                t_ai = time.time()
+
+                def _analyze(i: int):
+                    _, a, v = enrich_notice(all_tasks[i], llm, settings)
+                    return i, a, v
+
+                # 并发上限 3：多条新通知不串行累加延迟，也不把网关打爆
+                with ThreadPoolExecutor(max_workers=min(3, len(need))) as ex:
+                    for i, a, v in ex.map(_analyze, need):
+                        ai_results[i] = (a, v)
+                        attempts[_ai_key(all_tasks[i])] = now_utc.isoformat()
+                _save_ai_attempts(db, attempts)
+                stats["ai_attempted"] = len(need)
+                timings["ai"] = round(time.time() - t_ai, 1)
+
+        t_process = time.time()
+        prog.update("任务入库与同步", done=0, total=len(all_tasks))
+        for idx, raw_task in enumerate(all_tasks):
+            prog.update("任务入库与同步", done=idx + 1, total=len(all_tasks))
             task = raw_task
-            teacher_handwritten = (task.item_type == "notice"
-                                   and task.raw_payload.get("sender") not in ("学习通知", ""))
+            teacher_handwritten, _viewed = flags[idx]
+            analysis, verdict = ai_results.get(idx, (None, None))
             # 已读闸门：老师手写通知且用户已读 → 静默
-            if teacher_handwritten and task.raw_payload.get("viewed"):
+            if teacher_handwritten and _viewed:
                 course, enabled = resolve_course(db, course_list, task)
                 r = engine.push(course, task, allow_sync=False)
                 from app.models import SourceTask as _ST
@@ -294,10 +524,7 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                 stats[r.action] = stats.get(r.action, 0) + 1
                 db.commit()
                 continue
-            # 未读的老师手写通知 → AI 分类（该进任务的进任务）
-            analysis, verdict = None, None
-            if teacher_handwritten and llm is not None:
-                task, analysis, verdict = enrich_notice(raw_task, llm, settings)
+            # 未读的老师手写通知 → 使用上面预分析的 AI 结果（该进任务的进任务）
             course, enabled = resolve_course(db, course_list, task)
             r = engine.push(course, task, allow_sync=enabled)
             stats["tasks"] += 1
@@ -308,7 +535,6 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
             # AI 审计 + 人工确认队列落库
             if analysis is not None:
                 stats["ai_parsed"] += 1
-                from app.models import ParseRecord
                 db.add(ParseRecord(
                     source_task_id=r.source_task_id,
                     model=getattr(llm, "model", "fake"),
@@ -326,14 +552,15 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                         stats["ai_manual"] += 1
                 db.commit()
             log.info("[%s] %s %s %s", r.action, task.item_type, task.title, r.detail)
+        timings["process"] = round(time.time() - t_process, 1)
 
         # 撤回/自然结束/已交检测（考试列表源）。实测（2026-11-08 章测案例）：
         # 该列表默认只列「未交」考试——学生交卷后行直接消失！因此行消失的语义：
         #   考试已结束（exam_end 已过）     → close_ended（静默完成）
         #   考试未结束但行消失             → 已交卷 → mark_submitted（绝不是撤回）
         #   （真正的撤回目前无独立信号，宁可不误判）
+        from datetime import datetime as _dt
         from json import loads as _loads
-        from datetime import datetime as _dt, timezone as _tz
         present_rows = {t.provider_item_id: t for t in all_tasks
                         if t.provider_item_id.startswith("examlist:")}
         present = set(present_rows)
@@ -345,7 +572,7 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                 continue
             try:
                 end = (_loads(st.raw_json or "{}").get("exam_end_at"))
-                ended = end is not None and _dt.fromisoformat(end) <= _dt.now(_tz.utc)
+                ended = end is not None and _dt.fromisoformat(end) <= _dt.now(UTC)
             except (ValueError, TypeError):
                 ended = False
             if ended:
@@ -364,6 +591,9 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         # V1.4.2：清退旧源僵尸行 + 直达链接补链
         stats["retired"] = retire_legacy_mwork(db, engine)
         stats["linked"] = propagate_task_urls(db, all_tasks, course_list)
+        stats["exam_linked"] = backfill_exam_urls(db, all_tasks, course_list)
+        stats["progress_linked"] = propagate_homework_progress(
+            db, all_tasks, course_list)
 
         # 提交状态处理（FR-3.11）：「已交」标注按 课程+标题 传播到活跃任务
         # （可能是被去重保留的通知源任务）；手机作业列表/考试列表都走此通道
@@ -406,8 +636,8 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
             log.info("[自愈] %s %s → %s", r4.action, st.title, r4.detail)
         # 过期传播：已过截止/考试结束的活跃待办自动完成（不依赖 push 路径，
         # 覆盖已滑出通知窗口的历史任务）；考试用结束时间（窗口未关不算过期）
+        from datetime import datetime as _dt2
         from json import loads as _jloads
-        from datetime import datetime as _dt2, timezone as _tz2
         for st in db.scalars(select(SourceTask).where(
                 SourceTask.status.in_(["synced", "recorded"]),
                 SourceTask.item_type.in_(["homework", "exam", "quiz"]))).all():
@@ -423,10 +653,10 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
                 continue
             try:
                 due = _dt2.fromisoformat(str(eff))
-                due = due.astimezone(_tz2.utc).replace(tzinfo=None) if due.tzinfo else due
+                due = due.astimezone(UTC).replace(tzinfo=None) if due.tzinfo else due
             except ValueError:
                 continue
-            if due < _dt2.now(_tz2.utc).replace(tzinfo=None):
+            if due < _dt2.now(UTC).replace(tzinfo=None):
                 r5 = engine.close_ended(st)
                 stats["expired"] = stats.get("expired", 0) + 1
                 log.info("[过期] %s → %s", st.title, r5.detail)
@@ -457,11 +687,38 @@ def poll_once(db: Session, settings: Settings, push_to_todo: bool = True,
         stats["ok"] = True
     except LoginExpiredError:
         stats["error"] = "login_expired"
+        prog.fail("学习通会话过期，请重新扫码", kind="login_expired")
         log.warning("学习通会话过期（采集途中），本轮中止")
     except AntiSpiderError as e:
         stats["error"] = "antispider"
         stats["message"] = str(e)
+        prog.fail("触发反爬验证页，已停止", kind="antispider")
         log.error("触发反爬验证页，立即停止：%s", e)
+    except Exception:
+        prog.fail("采集异常，详见日志", kind="error")
+        raise
     finally:
         stats["requests"] = provider.http.request_count
+        if not stats.get("error"):
+            prog.finish(stats)
     return stats
+
+
+# 全局采集互斥：手动 /api/poll、调度器 poll_job、启动轮三条路径共用。
+# 实测（2026-12-13）：无锁时手动采集撞上定时轮次 → SQLite 写锁争用，
+# POST /api/poll 直接 500 `database is locked`。前端禁用按钮只是 UI 层，
+# 挡不住「手机点采集 + PC 定时轮次」这种跨端并发。
+_poll_lock = threading.Lock()
+
+
+def poll_once_guarded(db: Session, settings: Settings, push_to_todo: bool = True,
+                      llm=None) -> dict:
+    """同一时刻只允许一轮采集；已有轮次在跑时立即返回（不排队、不叠加请求）。"""
+    if not _poll_lock.acquire(blocking=False):
+        log.info("已有采集在进行，本轮跳过")
+        return {"ok": False, "error": "poll_running",
+                "message": "已有采集正在进行，请等它结束"}
+    try:
+        return poll_once(db, settings, push_to_todo=push_to_todo, llm=llm)
+    finally:
+        _poll_lock.release()

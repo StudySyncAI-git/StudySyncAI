@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from app.models import Course, ParseRecord, SourceTask, UserSetting
 from app.schemas.canonical import CanonicalTask
@@ -32,8 +32,8 @@ def _mk_exam(db, due_at: datetime, status: str = "synced") -> SourceTask:
 # ---------------- 日期规则引擎 ----------------
 
 def test_schedule_dates_even_and_clamped():
-    start = datetime(2026, 11, 1, tzinfo=timezone.utc)
-    end = datetime(2026, 11, 15, tzinfo=timezone.utc)
+    start = datetime(2026, 11, 1, tzinfo=UTC)
+    end = datetime(2026, 11, 15, tzinfo=UTC)
     ds = schedule_dates(start, end, 4)
     assert len(ds) == 4
     assert all(start <= d <= end for d in ds)   # 全部落在窗口内（校验红线）
@@ -43,7 +43,7 @@ def test_schedule_dates_even_and_clamped():
 
 
 def test_schedule_dates_narrow_window():
-    start = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    start = datetime(2026, 11, 1, tzinfo=UTC)
     ds = schedule_dates(start, start + timedelta(hours=1), 5)  # 窗口坍缩
     assert all(start <= d <= start + timedelta(hours=1) for d in ds)
 
@@ -51,7 +51,7 @@ def test_schedule_dates_narrow_window():
 # ---------------- 生成落地（AI 打桩） ----------------
 
 def test_generate_plan_writes_steps_and_audit(db, monkeypatch):
-    due = datetime.now(timezone.utc) + timedelta(days=10)
+    due = datetime.now(UTC) + timedelta(days=10)
     st = _mk_exam(db, due)
     monkeypatch.setattr("app.sync.planner._call_llm",
                         lambda db_, prompt: [
@@ -63,7 +63,7 @@ def test_generate_plan_writes_steps_and_audit(db, monkeypatch):
     assert len(plan["steps"]) == 3
     # 每步日期都是合法 ISO 日期且不晚于截止（规则引擎排布）
     for s in plan["steps"]:
-        d = datetime.strptime(s["date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        d = datetime.strptime(s["date"], "%Y-%m-%d").replace(tzinfo=UTC)
         assert d <= due + timedelta(days=1)
     # 本地持久化 + 审计记录
     assert json.loads(db.get(SourceTask, st.id).plan_json)["steps"][0]["title"] \
@@ -81,8 +81,8 @@ def test_generate_plan_needs_due(db):
 # ---------------- 自动触发 ----------------
 
 def test_auto_plan_far_exam_only(db, monkeypatch):
-    far = _mk_exam(db, datetime.now(timezone.utc) + timedelta(days=7))
-    near = _mk_exam(db, datetime.now(timezone.utc) + timedelta(days=1))
+    far = _mk_exam(db, datetime.now(UTC) + timedelta(days=7))
+    near = _mk_exam(db, datetime.now(UTC) + timedelta(days=1))
     monkeypatch.setattr("app.sync.planner._call_llm",
                         lambda db_, prompt: [{"title": f"步骤{i}", "note": ""}
                                              for i in range(3)])
@@ -93,7 +93,7 @@ def test_auto_plan_far_exam_only(db, monkeypatch):
 
 
 def test_auto_plan_disabled_by_setting(db, monkeypatch):
-    _mk_exam(db, datetime.now(timezone.utc) + timedelta(days=7))
+    _mk_exam(db, datetime.now(UTC) + timedelta(days=7))
     db.merge(UserSetting(key="plan_auto", value="0"))
     db.commit()
     called = []

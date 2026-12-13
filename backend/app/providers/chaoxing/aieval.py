@@ -3,7 +3,8 @@
 发现路径（2026-11-07 实测）：AI 实践是独立于作业/考试/通知的第四套任务系统，
 列表接口对纯 HTTP 不吐数据（浏览器上下文才渲染）；但详情接口完全可用：
 
-  GET /mooc2-ans/ai-evaluate/v2/answer/load-data?courseid&clazzid&cpi&publishRelationUuid&recordUuid=
+  GET /mooc2-ans/ai-evaluate/v2/answer/load-data
+      ?courseid&clazzid&cpi&publishRelationUuid&recordUuid=
   → {"data": {"title", "startTime", "endTime", "answerCount", "scoreCount",
               "requirement", "taskEndedFlag", ...}}
 
@@ -14,7 +15,6 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
 
 from app.providers.chaoxing.client import ChaoxingHTTP
 from app.providers.chaoxing.mapper import bj_to_utc

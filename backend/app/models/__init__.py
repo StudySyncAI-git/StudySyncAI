@@ -1,16 +1,23 @@
 """SQLAlchemy 模型（对应架构文档 §五，V0.0 修正：课程粒度 = courseid × clazzid）。"""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import (
-    Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)  # 统一存 naive UTC
+    return datetime.now(UTC).replace(tzinfo=None)  # 统一存 naive UTC
 
 
 class Base(DeclarativeBase):
@@ -68,7 +75,8 @@ class ParseRecord(Base):
     input_excerpt: Mapped[str] = mapped_column(Text, default="")
     output_json: Mapped[str] = mapped_column(Text, default="")
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
-    verdict: Mapped[str] = mapped_column(String(24), default="")  # accepted/corrected/rejected/manual_required
+    # accepted / corrected / rejected / manual_required
+    verdict: Mapped[str] = mapped_column(String(24), default="")
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 

@@ -1,7 +1,7 @@
 """AI 解析管线测试：校验层规则 + enrich_notice（FakeLLM，离线）。"""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta
 
 from app.core.config import Settings
 from app.parser.llm import NoticeAnalysis
@@ -9,7 +9,12 @@ from app.parser.validate import validate_analysis
 from app.schemas.canonical import CanonicalTask
 from app.sync.pipeline import enrich_notice
 
-UTC = timezone.utc
+UTC = UTC
+
+# 相对当前日期取 30 天后，避免固定日期随时间推移变成「过去」而被校验层拒绝
+_FUTURE = datetime.now(UTC) + timedelta(days=30)
+_FUTURE_BJ = _FUTURE.strftime("%Y-%m-%dT18:00")
+_FUTURE_UTC = datetime(_FUTURE.year, _FUTURE.month, _FUTURE.day, 10, 0, tzinfo=UTC)
 
 
 def _analysis(**kw) -> NoticeAnalysis:
@@ -22,9 +27,9 @@ def _analysis(**kw) -> NoticeAnalysis:
 # ---------------- 校验层 ----------------
 
 def test_validate_accepted():
-    v = validate_analysis(_analysis(due_at="2026-11-20T18:00"), None)
+    v = validate_analysis(_analysis(due_at=_FUTURE_BJ), None)
     assert v.result == "accepted" and v.due_at is not None
-    assert v.due_at == datetime(2026, 11, 20, 10, 0, tzinfo=UTC)  # 北京18点=UTC10点
+    assert v.due_at == _FUTURE_UTC  # 北京18点=UTC10点
 
 
 def test_validate_low_confidence_to_manual():
@@ -81,12 +86,12 @@ def _notice_task(sender="华冬英") -> CanonicalTask:
 
 def test_enrich_transforms_task():
     llm = FakeLLM()
-    llm.analysis = _analysis(due_at="2026-11-20T18:00")
+    llm.analysis = _analysis(due_at=_FUTURE_BJ)
     task, a, v = enrich_notice(_notice_task(), llm, Settings())
     assert a is not None and v is not None and v.result == "accepted"
     assert task.item_type == "homework"
     assert task.title == "实验报告"
-    assert task.due_at == datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+    assert task.due_at == _FUTURE_UTC
 
 
 def test_enrich_low_confidence_keeps_notice():

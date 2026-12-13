@@ -19,7 +19,7 @@ import time
 from datetime import UTC, datetime
 
 from app.knowledge.chapters import _enter_course, _extract_marg_attachments
-from app.models import Course, UserSetting
+from app.models import UserSetting
 from app.providers.chaoxing.client import ChaoxingHTTP
 
 log = logging.getLogger("cx.progress")

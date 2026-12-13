@@ -39,6 +39,11 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.per-file-ignores]
+# 提示词正文：按 100 显示宽度折行会往 LLM 输入里塞换行，改动风险大于收益
+"app/parser/prompts.py" = ["E501"]
+"app/sync/planner.py" = ["E501"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

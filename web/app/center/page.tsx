@@ -97,6 +97,8 @@ function buildGroups(d: Resp, order: Record<string, string[]>): Group[] {
     return i.due_at.slice(0, 10);  // To Do 的 dueDateTime 是纯日期语义
   };
   const groups: Group[] = [];
+  // 默认视图：全部未完成待办，按截止时间由近及远（无截止沉底）
+  groups.push({ key: "all", label: "全部（按截止）", icon: "▤", items: act });
 
   if (d.mode === "todo") {
     const imp = act.filter((i) => i.important);
@@ -140,7 +142,7 @@ const p2 = (n: number) => String(n).padStart(2, "0");
 export default function Center() {
   const [mode, setMode] = useState<Mode>("both");
   const [d, setD] = useState<Resp | null>(null);
-  const [group, setGroup] = useState<string>("day");
+  const [group, setGroup] = useState<string>("all");
   const [sel, setSel] = useState<string | null>(null); // 选中行（展开详情 + 快捷键光标）
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [nt, setNt] = useState(""); // 快速添加：标题
@@ -180,9 +182,11 @@ export default function Center() {
   );
   useEffect(() => {
     load();
-    const t = setInterval(load, 30000);
+    // V1.5.9：todo/both 模式每轮都要打微软 Graph（列清单 + 每清单任务），
+    // 30s 一轮太密；本地模式只读库，保持 30s。外部改动由每小时对账兜底。
+    const t = setInterval(load, mode === "local" ? 30000 : 120000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, mode]);
 
   const groups = useMemo(() => (d ? buildGroups(d, order) : []), [d, order]);
   const activeGroup = groups.find((g) => g.key === group) ?? groups[0] ?? null;
@@ -713,6 +717,7 @@ export default function Center() {
             </div>
           )}
           <div className="mt-1.5 px-2 text-[11px] text-[var(--ink-dim)] opacity-70">
+            {activeGroup?.key === "all" && "当前按截止时间由近及远排列（无截止沉底）；"}
             拖任务到左栏「我的一天 / 已计划 / 无截止」改期（手动/To Do 任务）；行间上下拖动排序
           </div>
 

@@ -6,9 +6,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.models import Base
-
 import app.knowledge.models  # noqa: F401  kb 表随 create_all 建表（planner 会查）
+from app.models import Base
 
 
 @pytest.fixture

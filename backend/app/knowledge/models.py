@@ -1,11 +1,10 @@
-# -*- coding: utf-8 -*-
 """V1.1 知识库表结构（继承 Base，自动建表）"""
 from __future__ import annotations
 
 from sqlalchemy import Float, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models import Base, utcnow
+from app.models import Base
 
 
 class KbDocument(Base):
@@ -23,7 +22,8 @@ class KbDocument(Base):
     size: Mapped[int] = mapped_column(Integer, default=0)  # bytes
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     content_hash: Mapped[str] = mapped_column(String(64), default="")
-    status: Mapped[str] = mapped_column(String(24), default="pending")  # pending/parsing/indexed/failed
+    # pending / parsing / indexed / failed
+    status: Mapped[str] = mapped_column(String(24), default="pending")
     error: Mapped[str] = mapped_column(Text, default="")
     ingested_at: Mapped[float] = mapped_column(Float, default=0)  # epoch seconds
     created_at = mapped_column(Text, default="")

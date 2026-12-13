@@ -31,11 +31,14 @@ def parse_courses(html: str) -> list[CanonicalCourse]:
     return courses
 
 
-def fetch_fid(http: ChaoxingHTTP) -> str:
-    r = http.get(BASE)
-    m = (re.search(r'"fid"\s*:\s*"?(\d+)"?', r.text)
-         or re.search(r"var fid = '(\d+)'", r.text))
+def fid_from_html(html: str) -> str:
+    m = (re.search(r'"fid"\s*:\s*"?(\d+)"?', html)
+         or re.search(r"var fid = '(\d+)'", html))
     return m.group(1) if m else ""
+
+
+def fetch_fid(http: ChaoxingHTTP) -> str:
+    return fid_from_html(http.get(BASE).text)
 
 
 def fetch_courses(http: ChaoxingHTTP, fid: str) -> list[CanonicalCourse]:

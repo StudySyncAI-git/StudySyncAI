@@ -33,7 +33,6 @@ def test_no_window_constant_windows():
 
 def test_lan_ips_filters_tun_and_ranks_real_first(monkeypatch):
     """开代理 TUN 时 UDP 法返回 198.18.x——必须被排除；真实网卡排最前。"""
-    import socket as _s
     from app.core import lan
 
     class _FakeSock:

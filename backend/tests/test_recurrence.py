@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from app.models import SourceTask, UserSetting
 from app.schemas.canonical import CanonicalTask
@@ -46,19 +46,19 @@ def _mk_task(db, due_at: datetime | None, recurrence: str = "daily",
 # ---------------- advance（周期推进与钳制）----------------
 
 def test_advance_month_clamps_day():
-    d = datetime(2026, 1, 31, 18, 0, tzinfo=timezone.utc)
+    d = datetime(2026, 1, 31, 18, 0, tzinfo=UTC)
     assert advance(d, "monthly").day == 28  # 2026 年 2 月
     assert (advance(d, "monthly").year, advance(d, "monthly").month) == (2026, 2)
 
 
 def test_advance_yearly_leap():
-    d = datetime(2024, 2, 29, tzinfo=timezone.utc)
-    assert advance(d, "yearly") == datetime(2025, 2, 28, tzinfo=timezone.utc)
-    assert advance(d, "yearly", 4) == datetime(2028, 2, 29, tzinfo=timezone.utc)
+    d = datetime(2024, 2, 29, tzinfo=UTC)
+    assert advance(d, "yearly") == datetime(2025, 2, 28, tzinfo=UTC)
+    assert advance(d, "yearly", 4) == datetime(2028, 2, 29, tzinfo=UTC)
 
 
 def test_advance_weekly_daily():
-    d = datetime(2026, 11, 8, 9, 0, tzinfo=timezone.utc)
+    d = datetime(2026, 11, 8, 9, 0, tzinfo=UTC)
     assert advance(d, "daily") == d + timedelta(days=1)
     assert advance(d, "weekly") == d + timedelta(weeks=1)
 
@@ -66,7 +66,7 @@ def test_advance_weekly_daily():
 # ---------------- 生成下一轮 ----------------
 
 def test_spawn_next_on_complete(db, fake_graph):
-    due = datetime.now(timezone.utc) - timedelta(hours=2)  # 本轮已过期
+    due = datetime.now(UTC) - timedelta(hours=2)  # 本轮已过期
     st = _mk_task(db, due)
     st.status = "submitted"
     db.commit()
@@ -76,7 +76,7 @@ def test_spawn_next_on_complete(db, fake_graph):
     new_st = db.get(SourceTask, new_id)
     # 下一轮在本轮截止 + 1 天，且必在未来（错过即跳过）
     raw_due = datetime.fromisoformat(json.loads(new_st.raw_json)["due_at"])
-    assert raw_due > datetime.now(timezone.utc) + timedelta(hours=20)
+    assert raw_due > datetime.now(UTC) + timedelta(hours=20)
     # 继承周期与提醒配置
     assert new_st.recurrence == "daily"
     # 已在 To Do 建待办
@@ -84,7 +84,7 @@ def test_spawn_next_on_complete(db, fake_graph):
 
 
 def test_spawn_idempotent(db, fake_graph):
-    st = _mk_task(db, datetime.now(timezone.utc) - timedelta(days=1))
+    st = _mk_task(db, datetime.now(UTC) - timedelta(days=1))
     st.status = "submitted"
     db.commit()
     assert spawn_for_task(db, st, fake_graph) is not None
@@ -94,7 +94,7 @@ def test_spawn_idempotent(db, fake_graph):
 
 
 def test_sweep_skips_non_recurring(db, fake_graph):
-    st = _mk_task(db, datetime.now(timezone.utc), recurrence="")
+    st = _mk_task(db, datetime.now(UTC), recurrence="")
     st.status = "submitted"
     db.commit()
     assert sweep(db, fake_graph) == 0

@@ -69,6 +69,7 @@ class ChaoxingHTTP:
             timeout=timeout, follow_redirects=True)
         self._last_request = 0.0
         self.request_count = 0
+        self.last_base_html: str = ""   # 探活页复用：避免取 fid 再请求一次
         self._load_cookies()
 
     # ---------------- Cookie 持久化 ----------------
@@ -103,14 +104,21 @@ class ChaoxingHTTP:
         self._last_request = time.time()
         self.request_count += 1
 
-    def _guard(self, r: httpx.Response) -> httpx.Response:
+    def _guard(self, r: httpx.Response, requested_url: str = "") -> httpx.Response:
         head = r.text[:4000] if "html" in r.headers.get("content-type", "").lower() \
             or not r.headers.get("content-type") else ""
         for m in ANTISPIDER_MARKERS:
             if m in str(r.url) or (head and m in head):
                 raise AntiSpiderError(f"触发反爬验证页：{r.url}（按红线停止采集）")
-        # 登录流程自身（passport 域）豁免会话检查——登录页 URL 天然含登录标记
-        if "passport2.chaoxing.com" in str(r.url):
+        # 登录流程自身（passport 域）豁免会话检查——登录页 URL 天然含登录标记。
+        # 关键：以「请求目标」判定而非「最终 URL」（V1.5.6 修复）。业务请求
+        # （mooc1-api / exam-ans 等）会话过期会被 302 到 passport2 的 /login 或
+        # /mlogin；旧实现只看 r.url 含 passport2 就豁免，导致这些请求被当成
+        # 正常响应，作业列表解析出 0 条、提交状态永远 detected=false——
+        # 「已提交的作业仍挂在待办」的根因。登录流程请求本身目标是 passport2，
+        # 不受影响。
+        target = requested_url or str(r.url)
+        if "passport2.chaoxing.com" in target:
             return r
         if r.status_code in (301, 302):
             return r
@@ -119,15 +127,19 @@ class ChaoxingHTTP:
                 raise LoginExpiredError("学习通会话已过期，请重新扫码登录")
             if head and "passport2.chaoxing.com" in head and m in head:
                 raise LoginExpiredError("学习通会话已过期，请重新扫码登录")
+        # 兜底：业务请求被重定向到 passport2 登录/移动登录页，但 URL 未命中
+        # LOGIN_MARKERS（如 /mlogin）。按会话过期处理，禁止把登录页当数据解析。
+        if "passport2.chaoxing.com" in str(r.url):
+            raise LoginExpiredError("学习通会话已过期，请重新扫码登录")
         return r
 
     def get(self, url: str, **kw) -> httpx.Response:
         self._throttle()
-        return self._guard(self._client.get(url, **kw))
+        return self._guard(self._client.get(url, **kw), requested_url=url)
 
     def post(self, url: str, **kw) -> httpx.Response:
         self._throttle()
-        return self._guard(self._client.post(url, **kw))
+        return self._guard(self._client.post(url, **kw), requested_url=url)
 
     # ---------------- 会话探活 ----------------
 
@@ -142,4 +154,5 @@ class ChaoxingHTTP:
     def is_healthy(self) -> bool:
         """轻量探活：个人空间 base 页可访问且未跳登录。"""
         r = self.get(BASE)
+        self.last_base_html = r.text   # course fid 直接从这里解析，省一次限速请求
         return not any(m in str(r.url) or m in r.text[:4000] for m in LOGIN_MARKERS)

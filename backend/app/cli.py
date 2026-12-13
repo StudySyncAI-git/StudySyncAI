@@ -1,4 +1,4 @@
-"""StudySync AI CLI（V1.0）。
+r"""StudySync AI CLI（V1.0）。
 
 用法：
   python -m app.cli init                 # 建库（alembic 迁移）
@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from app.core.config import FROZEN, get_settings
 from app.core.logging import setup_logging
 from app.db import make_session
-from app.models import Base, Course, SourceTask, SyncRecord, TodoTask
+from app.models import Course, SourceTask, SyncRecord, TodoTask
 from app.providers.mock import MockProvider
 from app.sync.engine import SyncEngine
 from app.sync.graph_client import AuthError, GraphClient
@@ -40,14 +40,19 @@ def _out(msg: str) -> None:
 
 
 def _ensure_streams() -> None:
-    """windowed 启动（双击 exe）时 sys.stdout/stderr 为 None：
-    uvicorn 默认日志 handler 挂在 stderr 上会炸 → 统一并入 data/app.log。"""
+    """windowed 启动（双击 exe）时 sys.stdout/stderr 为 None：兜底并入 data/console.log。
+
+    V1.5.8：以前直接写 data/app.log——那是一个**长期持有的裸文件句柄**，
+    和 RotatingFileHandler 抢同一个文件，主进程日志滚动改名必然 PermissionError
+    （实测 1.2 万条 "Logging error"）。现在业务日志统一走 logging（可滚动、可脱敏），
+    这里只兜住 print / 解释器崩溃这类绕过 logging 的输出。
+    """
     if sys.stdout is not None and sys.stderr is not None:
         return
-    from app.core.config import FROZEN, BACKEND_DIR
+    from app.core.config import BACKEND_DIR, FROZEN
     if FROZEN:
         BACKEND_DIR.joinpath("data").mkdir(parents=True, exist_ok=True)
-        f = open(BACKEND_DIR / "data" / "app.log", "a",
+        f = open(BACKEND_DIR / "data" / "console.log", "a",
                  buffering=1, encoding="utf-8", errors="replace")
         if sys.stdout is None:
             sys.stdout = f  # type: ignore[assignment]
@@ -64,8 +69,9 @@ def _ensure_streams() -> None:
 def cmd_init() -> int:
     s = get_settings()
     s.data_dir.mkdir(parents=True, exist_ok=True)
-    from alembic import command
     from alembic.config import Config
+
+    from alembic import command
 
     cfg = Config("alembic.ini")
     command.upgrade(cfg, "head")
@@ -275,10 +281,147 @@ def cmd_migrate_from(src: str, force: bool = False) -> int:
     return 0
 
 
+def _find_window_hwnd() -> int:
+    """找到本进程自己创建的 StudySync AI 窗口。
+
+    不能用 FindWindowW(title)：多实例并存时它会抓到旧窗口，导致
+    is_zoomed() 判断错对象、红绿灯的放大/还原按钮点了没反应。
+    """
+    if sys.platform != "win32":
+        return 0
+    try:
+        import ctypes
+        import os
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        pid = os.getpid()
+        found: list[int] = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def cb(hwnd, _lparam):
+            p = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+            if p.value == pid and user32.GetWindowTextLengthW(hwnd):
+                buf = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(hwnd, buf, 256)
+                if buf.value == "StudySync AI":
+                    found.append(hwnd)
+                    return False
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(cb), 0)
+        return found[0] if found else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _set_window_corner(round_off: bool = False) -> None:
+    """Windows 11 窗口圆角：普通态圆角，最大化/全屏时取消。失败静默忽略。"""
+    hwnd = _find_window_hwnd()
+    if not hwnd:
+        return
+    try:
+        import ctypes
+
+        # DWMWA_WINDOW_CORNER_PREFERENCE = 33；1 = DONOTROUND，2 = ROUND
+        pref = 1 if round_off else 2
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 33, ctypes.byref(ctypes.c_int(pref)), 4)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class _WindowControlsApi:
+    """前端自绘标题栏（红绿灯）→ pywebview 原生窗口的桥。
+
+    只暴露前端真正会调用的几个方法；方法名即 JS 里的 pywebview.api.<name>()。
+    """
+
+    def __init__(self, get_window, *, on_close, on_quit=None,
+                 min_size=(980, 640)):
+        self._get_window = get_window
+        self._on_close = on_close
+        self._on_quit = on_quit
+        self._min_size = min_size
+        self._fullscreen = False
+        self._saved_geom: dict[str, int] | None = None
+
+    def _hwnd(self) -> int:
+        return _find_window_hwnd()
+
+    def minimize(self) -> None:
+        self._get_window().minimize()
+
+    def is_zoomed(self) -> bool:
+        try:
+            import ctypes
+            hwnd = self._hwnd()
+            if hwnd:
+                return bool(ctypes.windll.user32.IsZoomed(hwnd))
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def is_fullscreen(self) -> bool:
+        return self._fullscreen
+
+    def toggle_zoom(self) -> bool:
+        from webview.window import FixPoint
+
+        w = self._get_window()
+        if self.is_zoomed():
+            w.restore()
+            # 无边框 WinForms 窗口 restore() 有时只改 WindowState、不改回原尺寸，
+            # 显式写回放大前的几何，保证绿点还原闭环。
+            if self._saved_geom:
+                w.resize(self._saved_geom["w"], self._saved_geom["h"],
+                         FixPoint.NORTH | FixPoint.WEST)
+                w.move(self._saved_geom["x"], self._saved_geom["y"])
+        else:
+            self._saved_geom = {"w": w.width, "h": w.height, "x": w.x, "y": w.y}
+            w.maximize()
+        _set_window_corner(self.is_zoomed() or self._fullscreen)
+        return self.is_zoomed()
+
+    def toggle_fullscreen(self) -> bool:
+        self._get_window().toggle_fullscreen()
+        self._fullscreen = not self._fullscreen
+        _set_window_corner(self.is_zoomed() or self._fullscreen)
+        return self._fullscreen
+
+    def close(self) -> None:
+        self._on_close()
+
+    def resize(self, dx: int, dy: int, edge: str) -> None:
+        """无边框窗口四边/四角拖拽缩放；edge 含 n/s/e/w。"""
+        w = self._get_window()
+        width, height = w.width, w.height
+        min_w, min_h = self._min_size
+        if "e" in edge:
+            width += dx
+        if "w" in edge:
+            width -= dx
+        if "s" in edge:
+            height += dy
+        if "n" in edge:
+            height -= dy
+        width = max(min_w, int(width))
+        height = max(min_h, int(height))
+        from webview.window import FixPoint
+        fix = FixPoint.NORTH | FixPoint.WEST
+        if "w" in edge:
+            fix = (fix & ~FixPoint.WEST) | FixPoint.EAST
+        if "n" in edge:
+            fix = (fix & ~FixPoint.NORTH) | FixPoint.SOUTH
+        w.resize(width, height, fix)
+
+
 def cmd_gui() -> int:
     """安装版双击入口：独立桌面窗口（pywebview/WebView2）。
 
     V1.2.6 起关窗默认驻后台（托盘），托盘菜单「退出」才是真正退出。
+    无边框窗口的自绘红绿灯标题栏走 _WindowControlsApi，关窗语义保持不变。
     """
     import threading
     import time
@@ -327,11 +470,26 @@ def cmd_gui() -> int:
             start_ipv6_relay(s.port)
 
         config = uvicorn.Config("app.main:app", host=s.host, port=s.port,
-                                log_level=s.log_level.lower())
+                                log_level=s.log_level.lower(),
+                                log_config=None)
         server = uvicorn.Server(config)
         threading.Thread(target=server.run, daemon=True).start()
         if not _wait_ready():
             _out(f"[WARN] 服务未就绪，可手动访问 {url}")
+
+        window = None
+        icon = None
+
+        def _hide_to_tray() -> bool:
+            if window is None:
+                return False
+            try:
+                window.hide()
+            except Exception:  # noqa: BLE001
+                return False
+            if icon is not None:
+                tray.notify_hidden(icon)
+            return True
 
         def _on_closing() -> bool:
             """关窗 → 隐藏驻后台（托盘「退出」时放行真关闭）。
@@ -342,12 +500,7 @@ def cmd_gui() -> int:
             """
             if tray.window_ref["quitting"]:
                 return True
-            try:
-                window.hide()
-            except Exception:  # noqa: BLE001
-                return True  # 隐藏都失败就放行退出，别把用户锁死
-            tray.notify_hidden(icon)
-            return False  # False = 取消关闭
+            return not _hide_to_tray()  # 隐藏成功 → False 取消关闭；失败 → True 放行
 
         def _on_quit() -> None:
             server.should_exit = True
@@ -356,9 +509,24 @@ def cmd_gui() -> int:
             except Exception:  # noqa: BLE001
                 pass
 
-        window = webview.create_window("StudySync AI", url, width=1280, height=860,
-                                       min_size=(980, 640))
+        def _close_from_titlebar() -> None:
+            if icon is None or not _hide_to_tray():
+                _on_quit()  # 没有托盘（或隐藏失败）就真退出，别把用户锁死
+
+        controls = _WindowControlsApi(lambda: window, on_close=_close_from_titlebar,
+                                      on_quit=_on_quit)
+
+        window = webview.create_window(
+            "StudySync AI", url, width=1280, height=860,
+            min_size=(980, 640),
+            frameless=True,        # 去掉 Windows 原生标题栏，改用前端红绿灯
+            easy_drag=False,       # 只有 .pywebview-drag-region 可拖动，避免整页拖窗
+            text_select=True,
+            js_api=controls,
+            background_color="#FFFFFF",
+        )
         window.events.closing += _on_closing
+        window.events.shown += lambda: _set_window_corner(False)
         tray.window_ref["w"] = window
         icon = tray.start_tray(_on_quit)   # 无 pystray 时 None：退回关窗即退出
         if icon is None:
@@ -388,8 +556,25 @@ def _open_desktop_window(url: str) -> None:
     """优先 pywebview 原生窗口（安装版）；否则 Edge --app 独立窗口；最后系统浏览器。"""
     try:
         import webview
-        webview.create_window("StudySync AI", url, width=1280, height=860,
-                              min_size=(980, 640))
+        holder: dict = {}
+
+        def _close() -> None:
+            w = holder.get("w")
+            if w is not None:
+                try:
+                    w.destroy()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        controls = _WindowControlsApi(lambda: holder["w"], on_close=_close)
+        w = webview.create_window(
+            "StudySync AI", url, width=1280, height=860,
+            min_size=(980, 640),
+            frameless=True, easy_drag=False, text_select=True,
+            js_api=controls, background_color="#FFFFFF",
+        )
+        holder["w"] = w
+        w.events.shown += lambda: _set_window_corner(False)
         webview.start()  # 阻塞直至窗口关闭
         return
     except ImportError:
@@ -421,6 +606,9 @@ def cmd_serve() -> int:
     _out(f"[SERVE] http://{s.host}:{s.port}（Ctrl+C 退出）")
     uvicorn.run("app.main:app", host=s.host, port=s.port,
                 log_level=s.log_level.lower(),
+                # log_config=None：不要 uvicorn 自建 handler（它会往 stdout/stderr 写），
+                # 让 uvicorn.* 日志冒泡到我们自己的根 handler（可滚动 + 脱敏）。
+                log_config=None,
                 reload=bool(getattr(s, "dev_reload", False)))
     return 0
 
@@ -495,8 +683,12 @@ def main() -> int:
     except Exception:
         pass
     _ensure_streams()
-    setup_logging("WARNING")
     args = sys.argv[1:]
+    # 短命回调进程（计划任务提醒 / 卸载钩子 / 迁库）绝不碰 app.log：
+    # 两个进程各持一个句柄，主进程滚动改名就会 PermissionError。
+    _SHORT_LIVED = {"--reminder", "--cleanup-tasks", "--migrate-from"}
+    setup_logging("WARNING",
+                  log_name="cli.log" if args and args[0] in _SHORT_LIVED else "app.log")
     if not args:
         if FROZEN:
             return cmd_gui()  # 安装版双击：启动服务并打开界面

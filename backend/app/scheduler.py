@@ -13,7 +13,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from app.core.config import get_settings
 from app.db import make_session
-from app.sync.pipeline import poll_once
+from app.sync.pipeline import poll_once_guarded
 
 log = logging.getLogger("scheduler")
 _last_ok = 0.0
@@ -35,12 +35,19 @@ def poll_job(push_to_todo: bool = True) -> dict | None:
         log.debug("夜间静默窗口，跳过本轮")
         return None
     try:
-        stats = poll_once(db, s, push_to_todo=push_to_todo)
+        stats = poll_once_guarded(db, s, push_to_todo=push_to_todo)
     except Exception:
         log.exception("轮询任务异常（不中断调度器）")
         return None
+    if stats.get("error") == "poll_running":
+        return stats          # 手动轮次在跑：本轮让路，不算失败
     if stats.get("ok"):
         _last_ok = time.time()
+    try:                       # 看板的实时缓存失效（V1.5.9）：定时轮次也要回源
+        from app.api.routes import _progress_invalidate
+        _progress_invalidate()
+    except Exception:
+        pass
     log.info("轮询完成：%s", stats)
     # AI 学习计划自动触发（FR-6.2）：考试距开考 ≥3 天且无计划
     try:
@@ -164,10 +171,33 @@ def start_scheduler() -> BackgroundScheduler:
     _sched = sched
     log.info("调度器已启动：%s / retry=60s / reconcile=%s / reminders=60s / blog-export=每日00:15"
              "，夜间 %d-%d 点降频为 %d 分钟",
-             f"poll={s.poll_interval_minutes}min(±30s)" if s.poll_enabled else "poll=关（仅手动采集）",
+             (f"poll={s.poll_interval_minutes}min(±30s)" if s.poll_enabled
+              else "poll=关（仅手动采集）"),
              "1h(delta)+每日04:30(full)" if s.reconcile_enabled else "关",
              s.quiet_start, s.quiet_end, s.poll_interval_night_minutes)
     return sched
+
+
+def startup_poll_once() -> bool:
+    """程序启动时采集一轮（V1.5.7 开关 poll_on_startup）。
+
+    与周期轮询独立：关掉「自动轮询」也仍可在每次开程序时抓一次。
+    在后台线程执行，不阻塞 FastAPI 启动/窗口显示；复用 poll_job 的全部
+    前置逻辑（夜间窗口判定、异常吞掉、AI 计划触发）。返回是否实际派发。
+    """
+    from app.core.settings_service import effective_settings
+    s = effective_settings(make_session())
+    if not getattr(s, "poll_on_startup", False):
+        return False
+    # 周期轮询已开时，调度器的 poll job 以 next_run_time=now 在启动即跑一轮，
+    # 这里再派发就是重复采集（且两条线程可能并发写库）→ 让调度器那条负责。
+    if s.poll_enabled:
+        log.debug("poll_on_startup=on 但自动轮询已开：启动轮由调度器负责，跳过")
+        return False
+    import threading
+    log.info("启动时自动采集一轮（poll_on_startup=on，自动轮询关闭）")
+    threading.Thread(target=poll_job, name="startup-poll", daemon=True).start()
+    return True
 
 
 def stop_scheduler() -> None:

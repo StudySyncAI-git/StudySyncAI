@@ -1,12 +1,13 @@
 """学习通解析器单测（伪造夹具，结构对齐 V0.0 真实样本，不含真实个人信息）。"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import json
+from datetime import UTC, datetime
 
-from app.providers.chaoxing.mapper import BJ, bj_noyear_to_utc, bj_to_utc
+from app.providers.chaoxing.mapper import bj_noyear_to_utc, bj_to_utc
 from app.providers.chaoxing.notices import notice_to_task
 
-UTC = timezone.utc
+UTC = UTC
 
 
 # ---------------- 时间转换 ----------------
@@ -97,6 +98,55 @@ def test_exam_notice_fixed_window_due_is_start():
     assert t.exam_end_at == datetime(2026, 12, 25, 2, 0, tzinfo=UTC)
 
 
+def test_new_exam_notice_template_with_cparams():
+    """2026-12 新版考试通知：无课程名/无年份，元数据在 extendParam.cparams。"""
+    raw = _raw(
+        "考试通知",
+        "试卷名称：第四章单元测验\r考试时间：12-10 12:00:00 至 12-16 22:00:00"
+        "\r答题时长：9240分钟\r考试过程中如果出现页面卡死请重试")
+    raw["uuid"] = "$CACG$04811f95-9e4b-4a8c-a80e-57e8849821e6"
+    raw["sendTag"] = 0
+    raw["extendParam"] = {"cparams": json.dumps({
+        "funConfig": {"content": {
+            "courseName": "线性代数A 2026~2027（1）",
+            "startTime": str(int(datetime(2026, 12, 10, 4, 0, tzinfo=UTC).timestamp() * 1000)),
+            "endTime": str(int(datetime(2026, 12, 16, 14, 0, tzinfo=UTC).timestamp() * 1000)),
+            "title": "第四章单元测验", "courseId": 267166493,
+            "key": "11510386-154893264"}}})}
+    t, ev = notice_to_task(raw)
+    assert ev is None and t is not None
+    assert t.item_type == "quiz"                       # 「测验」归测验而非考试
+    assert t.title == "第四章单元测验"
+    assert t.exam_start_at == datetime(2026, 12, 10, 4, 0, tzinfo=UTC)
+    assert t.exam_end_at == datetime(2026, 12, 16, 14, 0, tzinfo=UTC)
+    assert t.due_at == t.exam_end_at                   # >12h 自主考试 → 窗口关闭
+    assert t.raw_payload["courseName"] == "线性代数A 2026~2027（1）"
+    assert t.raw_payload["examId"] == "11510386"
+    assert t.url == ("https://notice.chaoxing.com/pc/notice/"
+                     "$CACG$04811f95-9e4b-4a8c-a80e-57e8849821e6/detail"
+                     "?sendTag=0&noticeIframe=true")
+
+
+def test_new_exam_notice_without_cparams_infers_year():
+    raw = _raw(
+        "考试通知",
+        "试卷名称：26级四级模拟考试时间：12-08 08:00:00 至 12-08 23:55:00答题时长：120分钟")
+    raw["sendTime"] = "2026-12-07 22:20:01"
+    t, _ = notice_to_task(raw)
+    assert t is not None and t.item_type == "exam"
+    assert t.exam_start_at == datetime(2026, 12, 8, 0, 0, tzinfo=UTC)
+    assert t.exam_end_at == datetime(2026, 12, 8, 15, 55, tzinfo=UTC)
+
+
+def test_notice_detail_url_on_regular_task():
+    raw = _raw("作业:X", "课程名称：A作业名称：X"
+               "开始时间：2026-11-06 09:36结束时间：2026-11-10 23:55", "Z9")
+    raw["uuid"] = "$CACG$94b68610-38cd-456e-9953-73f73d744ef1"
+    raw["sendTag"] = 0
+    t, _ = notice_to_task(raw)
+    assert t is not None and t.url is not None and "noticeIframe=true" in t.url
+
+
 def test_status_event_not_a_task():
     t, ev = notice_to_task(_raw(
         "作业打回通知",
@@ -104,6 +154,14 @@ def test_status_event_not_a_task():
         "开始时间：2026-11-01 22:15结束时间：2026-11-05 23:55作业形式：打回重做"))
     # 打回通知含完整模板但属状态事件 → 不生成新任务
     assert t is None and ev == "returned"
+
+
+def test_exam_reminder_not_a_task():
+    t, ev = notice_to_task(_raw(
+        "考试提醒通知",
+        "试卷名称：第四章单元测验考试时间：12-10 12:00:00 至 12-16 22:00:00"
+        "答题时长：9240分钟你的考试仍未提交，请尽快作答！"))
+    assert t is None and ev == "exam_reminder"
 
 
 def test_teacher_notice_goes_to_notice_bucket():

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl, urlsplit
 
 from app.providers.chaoxing.client import ChaoxingHTTP
@@ -73,7 +73,7 @@ def fetch_homework_status(http: ChaoxingHTTP) -> list[CanonicalTask]:
         if remain:
             h, mi = int(remain.group(1)), int(remain.group(2))
             span = timedelta(hours=min(h, 24 * 180), minutes=mi)  # 上限 180 天
-            due = datetime.now(timezone.utc) + span
+            due = datetime.now(UTC) + span
         m_course = _COURSE_RES.search(li)
         items.append(CanonicalTask(
             provider="chaoxing",

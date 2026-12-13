@@ -66,7 +66,8 @@ def _all_if_addrs() -> tuple[list[str], list[str]]:
                 ip = (a.address or "").split("%")[0]
                 if a.family == getattr(__import__("socket"), "AF_INET", 2):
                     v4.append(ip)
-                elif a.family == getattr(__import__("socket"), "AF_INET6", 23) and _is_global_v6(ip):
+                elif (a.family == getattr(__import__("socket"), "AF_INET6", 23)
+                      and _is_global_v6(ip)):
                     v6.append(ip)
     except Exception as exc:  # noqa: BLE001
         log.debug("psutil 枚举网卡失败，退回旧方法: %s", exc)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+import app.api.routes as routes
 import app.sync.center as center_mod
 from app.models import Course, SourceTask, TodoTask
 from app.sync.center import center_payload
@@ -53,6 +54,17 @@ def test_local_mode_excludes_deleted_and_sorts(db, fake_graph, monkeypatch):
     titles = [i["title"] for i in r["items"]]
     assert titles == ["先截止", "后截止", "已完成的作业"]  # 未完成在前，无 deleted
     assert r["total_active"] == 2
+
+
+def test_center_sort_uses_parsed_time_not_string():
+    """混合 Z / 纯日期 / 带时区偏移的截止时间按真实时间升序，无截止沉底。"""
+    items = [
+        {"key": "a", "done": False, "due_at": "2026-12-06T07:00:00Z"},
+        {"key": "b", "done": False, "due_at": "2026-12-06T00:00:00.0000000"},
+        {"key": "c", "done": False, "due_at": "2026-12-05T23:00:00+08:00"},
+        {"key": "d", "done": False, "due_at": None},
+    ]
+    assert [i["key"] for i in sorted(items, key=center_mod._sort_key)] == ["c", "b", "a", "d"]
 
 
 def test_both_dedupes_mapped_and_keeps_todo_only(db, fake_graph, monkeypatch):
@@ -107,8 +119,6 @@ def test_invalid_mode_normalizes(db, fake_graph, monkeypatch):
 
 
 # ---------------- 拖拽改期 / To Do 导入（V1.2 锦上添花） ----------------
-
-import app.api.routes as routes
 
 
 def _mk_manual(db, *, title: str, due: str | None = None) -> SourceTask:

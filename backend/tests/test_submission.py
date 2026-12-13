@@ -1,7 +1,7 @@
 """FR-3.11 已提交过滤：不建待办 + 后续提交自动完成。"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
@@ -9,7 +9,7 @@ from app.models import SourceTask, TodoTask
 from app.schemas.canonical import CanonicalCourse, CanonicalTask
 from app.sync.engine import SyncEngine
 
-UTC = timezone.utc
+UTC = UTC
 COURSE = CanonicalCourse(provider="chaoxing", provider_course_id="1", clazz_id="a",
                          name="高数")
 

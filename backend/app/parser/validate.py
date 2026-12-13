@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from app.parser.llm import NoticeAnalysis
 
@@ -42,10 +42,9 @@ def validate_analysis(a: NoticeAnalysis, publish_at: datetime | None,
         if parsed is None:
             issues.append(f"时间无法解析: {a.due_at!r}")
         else:
-            from datetime import timezone
-            ref = publish_at or datetime.now(timezone.utc)
+            ref = publish_at or datetime.now(UTC)
             if ref.tzinfo is None:
-                ref = ref.replace(tzinfo=timezone.utc)
+                ref = ref.replace(tzinfo=UTC)
             lo, hi = ref - timedelta(days=MAX_PAST_DAYS), ref + timedelta(days=MAX_FUTURE_DAYS)
             if not (lo <= parsed <= hi):
                 issues.append(f"时间超出合理区间: {a.due_at}")
@@ -66,12 +65,11 @@ def validate_analysis(a: NoticeAnalysis, publish_at: datetime | None,
 
 def _parse_bj(s: str) -> datetime | None:
     """北京时间字符串 → aware UTC。容忍 '2026-11-20T18:00' / '2026-11-20 18:00:00' 等。"""
-    from datetime import timezone
     from app.providers.chaoxing.mapper import BJ
     t = s.strip().replace(" ", "T")
     for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"):
         try:
-            return datetime.strptime(t, fmt).replace(tzinfo=BJ).astimezone(timezone.utc)
+            return datetime.strptime(t, fmt).replace(tzinfo=BJ).astimezone(UTC)
         except ValueError:
             continue
     return None

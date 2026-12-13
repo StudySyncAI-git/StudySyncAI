@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
@@ -15,7 +15,7 @@ def _mk(db, course: Course, title: str, status: str, pid: str) -> SourceTask:
         provider="manual" if course.provider == "manual" else "chaoxing",
         provider_course_id=course.provider_course_id, clazz_id=course.clazz_id,
         item_type="homework", provider_item_id=pid, title=title,
-        due_at=datetime.now(timezone.utc) + timedelta(days=5),
+        due_at=datetime.now(UTC) + timedelta(days=5),
         raw_payload={"source": "manual"})
     st = SourceTask(
         provider=task.provider, course_id=course.id, item_type="homework",

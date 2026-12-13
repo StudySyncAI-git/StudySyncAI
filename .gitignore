@@ -1,28 +1,53 @@
 # ===== 秘密与本地数据（绝不入库）=====
 .env
+.env.*
+!.env.example
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
 data/
 spike/**/state/
+*.log
+logs/
 
 # ===== Python =====
 __pycache__/
 *.pyc
 .venv/
+venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 dist/
 dist14*/
+dist_v*/
 packaging/dist*/
 *.egg-info/
+backend/build/
+backend/dist/
+backend/build*/
+backend/dist*/
 
 # ===== Node =====
 node_modules/
 .next/
+.next-old-*/
 out/
+
+# ===== 内部产物（不进公开仓库）=====
+# 前端审查截图 + 旧构建备份（含整套 _next 产物，5MB+）
+.workbuddy-review/
+# 本机 AI 助手工作区与记忆笔记
+.workbuddy/
+# 一次性浏览器自动化脚本（内含 Azure 应用 ID 与门户 URL）
+.ego/
+# 根目录的音频副本（实际使用 web/public/complete.wav）
+/complete.wav
+/new task.mp3
+/提醒.mp3
 
 # ===== 系统/编辑器 =====
 .DS_Store
@@ -31,3 +56,6 @@ Thumbs.db
 .vscode/
 build/
 packaging/build*/
+*.exe
+*.dll
+*.pyd

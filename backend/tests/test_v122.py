@@ -9,7 +9,6 @@ from __future__ import annotations
 from app.core import config
 from app.models import UserSetting
 
-
 # ---------------- 安装版默认开轮询 ----------------
 
 def test_frozen_default_poll_on(monkeypatch):

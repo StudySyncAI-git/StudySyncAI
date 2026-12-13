@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
@@ -16,7 +16,7 @@ from app.models import SourceTask, TodoTask
 from app.schemas.canonical import CanonicalCourse, CanonicalTask
 from app.sync.engine import SyncEngine, course_family
 
-UTC = timezone.utc
+UTC = UTC
 TITLE = "3-4作业-少题版"
 
 
@@ -169,16 +169,16 @@ def test_submitted_broadcast_pseudo_two_families_no_guess(db, fake_graph):
 
 def test_exam_pending_whitelist(db, fake_graph):
     """窗口内 + 不在考试列表任何行 → 已交；未开考/已结束/在列表的不动。"""
-    from datetime import datetime, timedelta, timezone
     import json as _json
-    from app.models import Course as CourseModel
+    from datetime import datetime, timedelta
+
     from app.sync.pipeline import exam_pending_whitelist
 
     engine = SyncEngine(db, fake_graph, "")
     course_row = engine.upsert_course(COURSE_A)
 
     def _mk_exam(pid: str, start_off_h: float, end_off_h: float) -> SourceTask:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         raw = {"exam_start_at": (now + timedelta(hours=start_off_h)).isoformat(),
                "exam_end_at": (now + timedelta(hours=end_off_h)).isoformat()}
         st = SourceTask(provider="chaoxing", course_id=course_row.id,

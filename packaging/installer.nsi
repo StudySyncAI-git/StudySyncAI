@@ -1,12 +1,12 @@
 ﻿; StudySync AI 安装包脚本（NSIS 3.x）
 ; 构建: makensis installer.nsi   （在 packaging/ 目录，需先 PyInstaller 出 backend/dist/StudySync）
-; 输出: dist/StudySync-Setup-1.5.2.exe
+; 输出: dist/StudySync-Setup-1.5.9.exe
 
 Unicode true
 SetCompressor /SOLID lzma
 
 !define PRODUCT   "StudySync AI"
-!define VERSION   "1.5.2"
+!define VERSION   "1.5.9"
 !define EXE       "StudySync.exe"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudySyncAI"
 !define RUNKEY    "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -26,6 +26,10 @@ RequestExecutionLevel admin
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
+; 安装完成页：默认勾选「启动 StudySync AI」，点完成即自动打开
+!define MUI_FINISHPAGE_RUN           "$INSTDIR\${EXE}"
+!define MUI_FINISHPAGE_RUN_TEXT      "启动 StudySync AI"
+!insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -75,7 +79,7 @@ Section /o "开机自动启动" SecAutostart
 SectionEnd
 
 ; ---- 版本信息（exe 属性页）----
-VIProductVersion 1.5.2.0
+VIProductVersion 1.5.9.0
 VIAddVersionKey /LANG=2052 "ProductName" "${PRODUCT}"
 VIAddVersionKey /LANG=2052 "FileDescription" "学习通 → Microsoft To Do 自动同步"
 VIAddVersionKey /LANG=2052 "ProductVersion" "${VERSION}.0"

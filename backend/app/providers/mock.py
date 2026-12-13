@@ -4,11 +4,11 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from app.schemas.canonical import CanonicalCourse, CanonicalTask
 
-_U = timezone.utc
+_U = UTC
 
 
 def _at(days: int, hour: int = 23, minute: int = 55) -> datetime:

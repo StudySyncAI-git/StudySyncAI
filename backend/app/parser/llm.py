@@ -85,14 +85,16 @@ class LLMClient:
         body = {"model": self.model, "messages": messages,
                 "response_format": {"type": "json_schema", "json_schema": _JSON_SCHEMA},
                 "temperature": 0.1, "max_tokens": 800}
-        raw = self._chat(body)
-        # 第二层：content 空或非法 → 去掉 response_format 用提示词约束重试
-        if raw is None:
+        raw, failed = self._chat(body)
+        # 第二层：仅当「请求成功但 content 为空」才降级重试。
+        # 502/超时等网关故障重试同样的请求只会翻倍耗时（实测每轮白等 20s），
+        # 这类失败交给下一轮采集的冷却窗口后再试。
+        if raw is None and not failed:
             log.info("json_schema 模式未取到内容，降级重试")
             body2 = {"model": self.model, "messages": messages + [
                 {"role": "system", "content": "只输出一个 JSON 对象，不要任何其他文字。"}],
                 "temperature": 0.1, "max_tokens": 800}
-            raw = self._chat(body2)
+            raw, _ = self._chat(body2)
         if raw is None:
             return None
         # 第三层：剥掉可能的 markdown 围栏与前后杂文字
@@ -111,7 +113,7 @@ class LLMClient:
             body3 = {**body, "messages": messages + [
                 {"role": "system", "content": "上次输出不完整。重新输出，必须包含全部六个字段："
                  "classification、title、description、due_at、confidence、reason。"}]}
-            raw3 = self._chat(body3)
+            raw3, _ = self._chat(body3)
             if raw3:
                 t3 = raw3.strip()
                 i, j = t3.find("{"), t3.rfind("}")
@@ -122,28 +124,33 @@ class LLMClient:
                         pass
             return None
 
-    def _chat(self, body: dict) -> str | None:
-        """发起对话，稳健提取 content（兼容思考型模型的空 content / reasoning_content）。"""
+    def _chat(self, body: dict) -> tuple[str | None, bool]:
+        """发起对话，返回 (content, 请求是否失败)。
+
+        第二个返回值区分「网关/网络失败」与「请求成功但没有可用内容」——
+        前者不在同一轮内重试，避免坏网关把整轮采集拖慢一倍。
+        """
+        timeout = getattr(self.s, "llm_timeout_s", 45.0)
         try:
             r = httpx.post(f"{self.base_url}/chat/completions", json=body,
                            headers={"Authorization": f"Bearer {self.api_key}"},
-                           timeout=120)
+                           timeout=timeout)
             if r.status_code != 200:
                 log.warning("LLM 调用失败 %s: %s", r.status_code, r.text[:200])
-                return None
+                return None, True
             msg = r.json()["choices"][0]["message"]
             content = msg.get("content")
             if isinstance(content, str) and content.strip():
-                return content
+                return content, False
             # 思考型模型：答案可能藏在 reasoning_content，或整体在别处
             for k in ("reasoning_content", "reasoning"):
                 v = msg.get(k)
                 if isinstance(v, str) and "{" in v:
-                    return v
-            return None
+                    return v, False
+            return None, False
         except (httpx.HTTPError, KeyError, ValueError) as e:
             log.warning("LLM 请求异常: %s", e)
-            return None
+            return None, True
 
     @staticmethod
     def prompt_version() -> str:

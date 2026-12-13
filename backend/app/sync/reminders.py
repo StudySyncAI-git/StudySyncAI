@@ -15,13 +15,12 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import FROZEN, BACKEND_DIR, exe_path
+from app.core.config import BACKEND_DIR, FROZEN, exe_path
 from app.models import Course, SourceTask, UserSetting
 
 log = logging.getLogger("sync.reminders")
@@ -210,7 +209,7 @@ def _clear_recorded_jobs(task_id: int, marker_value: str) -> None:
 
 def check_reminders(db: Session, sound: bool = True,  # noqa: ARG001 兼容旧签名
                     now: datetime | None = None) -> dict:
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    now = now or datetime.now(UTC).replace(tzinfo=None)
     stats = {"checked": 0, "registered": 0, "cleared": 0}
     rows = db.scalars(select(SourceTask).where(
         SourceTask.status.in_(["synced", "queued", "recorded"]),
@@ -226,10 +225,10 @@ def check_reminders(db: Session, sound: bool = True,  # noqa: ARG001 兼容旧�
             if not due_raw:
                 continue
             due = datetime.fromisoformat(str(due_raw))
-            due = due.replace(tzinfo=timezone.utc) if due.tzinfo is None else due
+            due = due.replace(tzinfo=UTC) if due.tzinfo is None else due
         except (ValueError, TypeError):
             continue
-        if due <= datetime.now(timezone.utc):
+        if due <= datetime.now(UTC):
             continue  # 已截止的无需提醒
         stages = stages_for(st)
         sig = json.dumps({"due": str(due_raw),

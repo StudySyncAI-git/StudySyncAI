@@ -15,10 +15,10 @@ from app.core.config import Settings
 
 # 允许被设置页覆盖的配置键（单一事实来源；routes/settings_service 共用）
 SETTINGS_WHITELIST = {
-    "poll_enabled", "poll_interval_minutes", "poll_interval_night_minutes",
+    "poll_enabled", "poll_on_startup", "poll_interval_minutes", "poll_interval_night_minutes",
     "quiet_start", "quiet_end", "withdrawn_strategy", "respect_remote_deletes",
     "reconcile_enabled", "ai_enabled", "llm_model", "confidence_threshold",
-    "todo_list_name", "notice_pages", "http_min_interval", "log_level",
+    "todo_list_name",     "notice_pages", "http_min_interval", "ai_practice_urls", "log_level",
     "reminder_enabled", "reminder_sound", "aihubmix_base_url", "lan_enabled",
 }
 

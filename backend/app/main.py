@@ -7,15 +7,14 @@ from logging import getLogger
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+import app.knowledge.models  # noqa: F401  确保知识库表随 create_all 建表
 from app.api.routes import router
-from app.core.config import get_settings
+from app.core.config import bundle_dir, get_settings
 from app.core.instance import InstanceLock
 from app.core.logging import setup_logging
 from app.db import ensure_columns, make_engine
 from app.models import Base
 from app.scheduler import start_scheduler, stop_scheduler
-
-import app.knowledge.models  # noqa: F401  确保知识库表随 create_all 建表
 
 log = getLogger("app.main")
 
@@ -33,8 +32,12 @@ async def lifespan(_: FastAPI):
     if added:
         log.info("轻量迁移：补了 %d 列", added)
     start_scheduler()
+    # 启动时自动采集一轮（开关 poll_on_startup；后台线程，不阻塞界面）
+    from app.scheduler import startup_poll_once
+    startup_poll_once()
     # 已登录但从未存过身份资料的老用户：后台补抓一次姓名/头像（失败静默）
     import threading as _th
+
     from app.sync.profile import backfill_if_missing
     _th.Thread(target=backfill_if_missing, daemon=True).start()
     try:
@@ -44,9 +47,10 @@ async def lifespan(_: FastAPI):
         lock.release()
 
 
-app = FastAPI(title="StudySync AI", version="1.4.3", lifespan=lifespan)
+app = FastAPI(title="StudySync AI", version="1.5.9", lifespan=lifespan)
 app.include_router(router)
 from app.core.lan import install_lan_guard  # noqa: E402
+
 install_lan_guard(app)  # 非本机来源访问 /api/* 需配对令牌（本机不受影响）
 app.add_middleware(
     CORSMiddleware,
@@ -56,8 +60,7 @@ app.add_middleware(
 
 # 单进程部署：托管前端静态构建（web/out，BUILD_MODE=static npm run build 产物）。
 # API 路由已先注册，静态仅在未命中 API 时兜底 → http://127.0.0.1:8710 即完整界面。
-from pathlib import Path as _P
-from app.core.config import bundle_dir
+
 _STATIC = bundle_dir() / "web" / "out"
 if _STATIC.exists():
     from fastapi.staticfiles import StaticFiles

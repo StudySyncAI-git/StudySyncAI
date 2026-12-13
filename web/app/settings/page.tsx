@@ -20,6 +20,7 @@ interface SettingsResp {
 const FIELDS: { key: string; label: string; hint: string; type?: string;
   options?: [string, string][] }[] = [
   { key: "poll_enabled", label: "自动轮询", hint: "安装版默认开；关闭后仅手动采集（提醒/重试不受影响），改完即时生效", type: "bool" },
+  { key: "poll_on_startup", label: "启动时采集一轮", hint: "每次打开程序自动采集一次；自动轮询开启时由它负责启动轮，不重复采集", type: "bool" },
   { key: "poll_interval_minutes", label: "轮询间隔（分钟）", hint: "默认 10，±30 秒抖动", type: "number" },
   { key: "poll_interval_night_minutes", label: "夜间间隔（分钟）", hint: "静默时段内的间隔", type: "number" },
   { key: "quiet_start", label: "静默开始（时）", hint: "0–23", type: "number" },
@@ -30,6 +31,7 @@ const FIELDS: { key: string; label: string; hint: string; type?: string;
   { key: "llm_model", label: "AI 模型", hint: "AIHubMix 兼容 OpenAI 协议" },
   { key: "confidence_threshold", label: "AI 置信度阈值", hint: "低于此值进人工确认（0–1）", type: "number" },
   { key: "todo_list_name", label: "To Do 列表", hint: "留空 = 系统「任务」列表" },
+  { key: "ai_practice_urls", label: "AI 实践作业链接", hint: "消息里没带链接时在这里补，多个用换行/逗号分隔；每轮自动按链接抓标题与截止时间" },
 ];
 
 interface ThemeSnapshot {

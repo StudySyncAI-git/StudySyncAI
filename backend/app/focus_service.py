@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import math
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
@@ -22,7 +22,7 @@ MAX_DAYS = 366
 
 
 def _bj_date(dt_utc: datetime) -> date:
-    return dt_utc.replace(tzinfo=timezone.utc).astimezone(BJ).date()
+    return dt_utc.replace(tzinfo=UTC).astimezone(BJ).date()
 
 
 def level_of(minutes: int) -> int:
@@ -106,7 +106,7 @@ def stats_payload(db, days: int = 182) -> dict:
 def record_session(db, *, duration_min: int, started_ms: int | None = None,
                    course_id: int | None = None, note: str = "") -> FocusSession:
     """started_ms：epoch 毫秒（前端补录用，北京时间戳原样转 UTC）。"""
-    started = (datetime.fromtimestamp(started_ms / 1000, tz=timezone.utc)
+    started = (datetime.fromtimestamp(started_ms / 1000, tz=UTC)
                .replace(tzinfo=None) if started_ms else utcnow())
     fs = FocusSession(started_at=started, duration_min=duration_min,
                       course_id=course_id or None,

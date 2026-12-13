@@ -1,16 +1,15 @@
 """V0.4 生命周期测试：撤回三策略 / 自然结束 / 失败重试 / 对账。"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
 from app.models import SourceTask, SyncRecord, TodoTask
-from app.providers.mock import MockProvider
 from app.schemas.canonical import CanonicalCourse, CanonicalTask
 from app.sync.engine import SyncEngine
 
-UTC = timezone.utc
+UTC = UTC
 COURSE = CanonicalCourse(provider="mock", provider_course_id="1", clazz_id="a",
                          name="测试课程")
 

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { Nav } from "@/components/nav";
+import { WindowTitleBar } from "@/components/window-titlebar";
 
 export const metadata: Metadata = {
   title: "StudySync AI",
@@ -37,13 +38,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script src="/sw-register.js" defer />
       </head>
       <body>
+        <WindowTitleBar />
         <div className="aurora">
           <div className="glow3" />
         </div>
         <div className="flex min-h-screen w-full">
           <Nav />
           {/* min-w-0 让 flex 子项可以收缩；窄屏留出顶部条与底部标签栏的高度，缩小内边距 */}
-          <main className="min-w-0 max-w-6xl flex-1 px-4 pb-28 pt-20 sm:px-6 md:px-10 md:pb-8 md:pt-8">
+          <main className="studysync-main min-w-0 max-w-6xl flex-1 px-4 pb-28 pt-20 sm:px-6 md:px-10 md:pb-8 md:pt-8">
             {children}
           </main>
         </div>

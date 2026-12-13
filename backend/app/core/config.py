@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     aihubmix_api_key: str = ""
     ai_enabled: bool = False            # 配置 Key 后开启
     llm_model: str = "gpt-4o-mini"
+    llm_timeout_s: float = 45.0         # 单条通知的 AI 超时（太长会拖住整轮采集）
     confidence_threshold: float = 0.75  # AI 判断低于此值进人工确认队列
 
     # 服务
@@ -104,12 +105,16 @@ class Settings(BaseSettings):
 
     # 轮询（V0.2）
     poll_enabled: bool = False
+    # 启动时自动采集一轮（独立于周期轮询；关掉自动轮询也能用）
+    poll_on_startup: bool = False
     poll_interval_minutes: int = 10
     poll_interval_night_minutes: int = 30
     quiet_start: int = 0      # 夜间静默窗口起（时，含）
     quiet_end: int = 6        # 夜间静默窗口止（时，不含）
     notice_pages: int = 1     # 每轮通知拉取页数（20 条/页）
     http_min_interval: float = 2.0
+    # AI 实践作业补充链接（消息里没带链接时手动粘贴，每行/逗号一个）
+    ai_practice_urls: str = ""
 
     # 同步引擎（V0.4）
     withdrawn_strategy: str = "mark_completed"  # mark_completed / delete_todo / keep

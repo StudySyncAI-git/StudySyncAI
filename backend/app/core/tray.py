@@ -25,7 +25,9 @@ def request_show() -> bool:
     if w is None:
         return False
     try:
+        w.restore()  # 最小化状态下 show() 不一定恢复；先回正常态
         w.show()
+        window_ref["hidden_notified"] = False  # 下次隐藏还能再提示一次
         return True
     except Exception as e:  # noqa: BLE001
         log.warning("唤起窗口失败：%s", e)

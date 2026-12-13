@@ -8,7 +8,12 @@ interface CxState {
   profile?: { name?: string; platform?: string; avatar?: string };
 }
 interface MsState { authed: boolean; flow: { status: string; user_code: string; url: string; msg: string; }; }
-interface CxAuthed { has_session: boolean; profile?: { name?: string; platform?: string; avatar?: string }; }
+interface CxAuthed {
+  has_session: boolean;
+  session_expired?: boolean;
+  last_error?: { kind?: string; message?: string; at?: number } | null;
+  profile?: { name?: string; platform?: string; avatar?: string };
+}
 
 export default function Login() {
   const [cx, setCx] = useState<CxState | null>(null);
@@ -144,13 +149,34 @@ export default function Login() {
       {/* 学习通会话状态（仿 To Do 卡：一眼看清两个账号是否都在线） */}
       <div className="glass-panel mt-4 rounded-2xl p-6">
         <div className="mb-1 flex items-center gap-2 text-sm font-medium">
-          <span className={dot(!!cxAuthed?.has_session || cx?.status === "success")} />
+          <span className={dot(
+            cx?.status === "success"
+              || (!!cxAuthed?.has_session && !cxAuthed?.session_expired))} />
           超星学习通
         </div>
         <div className="mb-4 text-xs text-[var(--ink-dim)]">
           采集作业 / 考试 / 通知 · 只读
         </div>
-        {cxAuthed?.has_session || cx?.status === "success" ? (
+        {/* V1.5.8：cookie 还在但会话已过期 → 必须重新扫码。
+            之前只判断 cookie 存不存在，过期了也显示「已连接」，误导排查。 */}
+        {cxAuthed?.has_session && cxAuthed?.session_expired && cx?.status !== "success" ? (
+          <div>
+            <div className="mb-2 text-sm text-[var(--c-quiz)]">
+              会话已过期{cxAuthed.profile?.name ? ` · ${cxAuthed.profile.name}` : ""}
+            </div>
+            <div className="mb-3 text-xs text-[var(--ink-dim)]">
+              登录凭据还在，但学习通已不接受——后台采集会全部失败，任务状态不会更新。
+            </div>
+            <button
+              onClick={() => {
+                startQr();
+                document.getElementById("cx-qr-card")?.scrollIntoView({ behavior: "smooth" });
+              }}
+              className="rounded-xl bg-white/10 px-5 py-2 text-sm transition-colors hover:bg-white/16">
+              重新扫码
+            </button>
+          </div>
+        ) : cxAuthed?.has_session || cx?.status === "success" ? (
           <div className="flex items-center gap-3">
             {cxAuthed?.profile?.avatar ? (
               <img

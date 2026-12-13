@@ -1,10 +1,14 @@
 """专注会话统计（FR-9）：北京时区分日、热度分档、连续打卡 streak、增删查。"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 from app.focus_service import (
-    delete_session, level_of, record_session, sessions_page, stats_payload,
+    delete_session,
+    level_of,
+    record_session,
+    sessions_page,
+    stats_payload,
 )
 from app.models import utcnow
 
@@ -12,7 +16,7 @@ BJ = timezone(timedelta(hours=8))
 
 
 def _bj_today() -> datetime.date:
-    return utcnow().replace(tzinfo=timezone.utc).astimezone(BJ).date()
+    return utcnow().replace(tzinfo=UTC).astimezone(BJ).date()
 
 
 def _ms_at(d: datetime.date, h: int = 12, m: int = 0) -> int:

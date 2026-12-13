@@ -16,7 +16,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -37,6 +37,43 @@ RETRY_BACKOFF_MIN = [1, 5, 15, 60, 360]
 def content_hash(t: CanonicalTask) -> str:
     blob = json.dumps(t.semantic_dict(), ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _direct_url_rank(url: str | None) -> int:
+    """链接质量：带 enc 的作业链接 / 带 examId 的考试链接 > 普通通知详情链接。
+
+    去重让位时用它决定谁覆盖谁——通知详情能打开，但 examnotes 直达更贴近任务。
+    """
+    if not url:
+        return 0
+    if "enc=" in url or "examnotes" in url or "examId=" in url:
+        return 3
+    return 1
+
+
+def _work_id_from_raw(provider_item_id: str, raw_json: str = "") -> str:
+    """从 SourceTask 行取 workId（身份/载荷/链接三处任一均可）。"""
+    if provider_item_id.startswith("work:"):
+        return provider_item_id[5:]
+    try:
+        data = json.loads(raw_json or "{}")
+    except (ValueError, TypeError):
+        data = {}
+    rp = data.get("raw_payload") or {}
+    if rp.get("workId"):
+        return str(rp["workId"])
+    m = re.search(r"[?&]workId=(\d+)", str(data.get("url") or ""))
+    return m.group(1) if m else ""
+
+
+def _work_id_of(t: CanonicalTask) -> str:
+    """从 CanonicalTask 取 workId。"""
+    if t.provider_item_id.startswith("work:"):
+        return t.provider_item_id[5:]
+    if t.raw_payload.get("workId"):
+        return str(t.raw_payload["workId"])
+    m = re.search(r"[?&]workId=(\d+)", t.url or "")
+    return m.group(1) if m else ""
 
 
 def _norm_course_family(name: str) -> str:
@@ -64,8 +101,8 @@ def _dtz(v: datetime | None) -> dict | None:
     if v is None:
         return None
     if v.tzinfo is None:
-        v = v.replace(tzinfo=timezone.utc)
-    return {"dateTime": v.astimezone(timezone.utc)
+        v = v.replace(tzinfo=UTC)
+    return {"dateTime": v.astimezone(UTC)
             .replace(tzinfo=None).isoformat(timespec="seconds") + ".0000000",
             "timeZone": "UTC"}
 
@@ -166,31 +203,46 @@ class SyncEngine:
         # 手动任务豁免：用户自建（含重复任务的下一轮）同名同课程是合法的
         # 不同实例，不做跨源去重。
         if task.provider != "manual" and task.item_type in ("homework", "exam", "quiz"):
-            dup = self.db.execute(select(SourceTask).where(
+            candidates = list(self.db.scalars(select(SourceTask).where(
                 SourceTask.course_id == course_row.id,
                 SourceTask.title == task.title,
                 SourceTask.item_type.in_(["homework", "exam", "quiz"]),
                 SourceTask.provider_item_id != task.provider_item_id,
                 SourceTask.status != "superseded",
-                SourceTask.id != st.id)).scalar_one_or_none()
-            if dup is None and task.provider_item_id.startswith(("work:", "mwork:", "examlist:")):
+                SourceTask.id != st.id)).all())
+            if not candidates and task.provider_item_id.startswith(
+                    ("work:", "mwork:", "examlist:")):
                 fam_ids = [c.id for c in self.db.scalars(select(Course)).all()
                            if c.id != course_row.id
                            and course_family(c.name, course_row.name)]
                 if fam_ids:
-                    dup = self.db.execute(select(SourceTask).where(
+                    candidates = list(self.db.scalars(select(SourceTask).where(
                         SourceTask.course_id.in_(fam_ids),
                         SourceTask.title == task.title,
                         SourceTask.item_type.in_(["homework", "exam", "quiz"]),
                         SourceTask.provider_item_id != task.provider_item_id,
                         SourceTask.status != "superseded",
-                        SourceTask.id != st.id)).scalar_one_or_none()
+                        SourceTask.id != st.id)).all())
+            # 同课同名但 workId 不同 = 老师布置的多份不同作业（实测有 4 份
+            # 同名「期末实验作业」），不能按标题折叠成一条。只有双方 workId
+            # 一致或其中一方未知时才按老规则视为同一任务。
+            incoming_wid = _work_id_of(task)
+            dup = None
+            for cand in candidates:
+                cand_wid = _work_id_from_raw(cand.provider_item_id, cand.raw_json)
+                if incoming_wid and cand_wid and incoming_wid != cand_wid:
+                    continue
+                dup = cand
+                break
             if dup is not None:
                 weak = ("examlist:", "mwork:", "work:")  # 弱源：无发布信息的数据源
                 i_am_weak = task.provider_item_id.startswith(weak)
                 dup_is_weak = dup.provider_item_id.startswith(weak)
                 if i_am_weak or not dup_is_weak:
                     st.status = "superseded"
+                    # 幸存者才是用户在待办里看到的那条：同步刷新它的最近可见时间，
+                    # 否则首页「最近同步」会被刚拉到的弱源淹没，看起来像作业消失了
+                    dup.last_seen_at = utcnow()
                     # 映射迁移：弱源已建 To Do 而强源没有时，把映射转移给强源
                     # （同一真实任务换了数据源描述，不丢待办、不重复建）
                     my_mapping = self.db.execute(select(TodoTask).where(
@@ -203,16 +255,16 @@ class SyncEngine:
                         dup.status = "synced"
                         log.info("映射迁移：%s → 通知源", st.title)
                     # V1.4.1 直达链接转移：弱源让位时把「学习通直达 URL」带给
-                    # 幸存者——通知源任务几乎都带不了链接，不转移的话用户在
-                    # 界面上点不了跳转（作业列表源才有稳定直达链接）。
+                    # 幸存者。V1.5.8 扩展：旧逻辑只认带 enc 的作业链接，考试
+                    # examnotes / 通知详情链接全被丢掉，考试任务因此永远点不开。
                     if task.url and st.status == "superseded":
                         try:
                             dj = json.loads(dup.raw_json or "{}")
                         except ValueError:
                             dj = {}
-                        if not dj.get("url") or "enc=" not in dj["url"]:
-                            if "enc=" in task.url:
-                                dj["url"] = task.url
+                        old_url = dj.get("url") or ""
+                        if _direct_url_rank(task.url) > _direct_url_rank(old_url):
+                            dj["url"] = task.url
                             dup.raw_json = json.dumps(dj, ensure_ascii=False)
                             try:
                                 dup.content_hash = content_hash(
@@ -238,7 +290,7 @@ class SyncEngine:
         if task.provider == "manual":
             _eff_due = None
         if _eff_due is not None:
-            _due = _eff_due.astimezone(timezone.utc).replace(tzinfo=None) \
+            _due = _eff_due.astimezone(UTC).replace(tzinfo=None) \
                 if _eff_due.tzinfo else _eff_due
             if _due < utcnow():
                 if mapping is not None and self.graph is not None \
@@ -304,7 +356,8 @@ class SyncEngine:
             return SyncResult("error", st_id, f"状态 {st.status} 不可人工确认")
         course_row = self.db.get(Course, st.course_id)
 
-        from datetime import datetime, timezone
+        from datetime import datetime
+
         from app.providers.chaoxing.mapper import BJ
         due_at = None
         if due_at_iso:
@@ -312,7 +365,7 @@ class SyncEngine:
             for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
                 try:
                     naive = datetime.strptime(t, fmt)
-                    due_at = naive.replace(tzinfo=BJ).astimezone(timezone.utc)
+                    due_at = naive.replace(tzinfo=BJ).astimezone(UTC)
                     break
                 except ValueError:
                     continue
@@ -426,11 +479,11 @@ class SyncEngine:
                     data = json.loads(st.raw_json or "{}")
                     due = data.get("due_at")
                     if due:
-                        from datetime import datetime as _dt, timezone as _tz3
+                        from datetime import datetime as _dt
                         d = _dt.fromisoformat(due)
                         if d.tzinfo is None:
-                            d = d.replace(tzinfo=_tz3.utc)
-                        if d > _dt.now(_tz3.utc):  # 截止仍在未来 → 重设提醒
+                            d = d.replace(tzinfo=UTC)
+                        if d > _dt.now(UTC):  # 截止仍在未来 → 重设提醒
                             patch["reminderDateTime"] = _dtz(d - timedelta(hours=24))
                             patch["isReminderOn"] = True
                 except (ValueError, KeyError):
@@ -502,9 +555,14 @@ class SyncEngine:
         if cn:
             anchors.append(cn)
         anchored = any(a and "通知中心" not in a for a in anchors)
+        incoming_wid = _work_id_of(task)
         n = 0
         unmatched: list[tuple[SourceTask, str]] = []
         for sib in siblings:
+            # 同名但我交的是另一份作业（不同 workId）→ 不要连坐
+            sib_wid = _work_id_from_raw(sib.provider_item_id, sib.raw_json)
+            if incoming_wid and sib_wid and incoming_wid != sib_wid:
+                continue
             c = self.db.get(Course, sib.course_id)
             if c is None:
                 continue

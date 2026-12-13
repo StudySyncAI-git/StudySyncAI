@@ -11,7 +11,7 @@ from __future__ import annotations
 import calendar
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -52,7 +52,7 @@ def _due_of(st: SourceTask) -> datetime | None:
         if not raw:
             return None
         d = datetime.fromisoformat(str(raw))
-        return d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d
+        return d.replace(tzinfo=UTC) if d.tzinfo is None else d
     except (ValueError, TypeError, json.JSONDecodeError):
         return None
 
@@ -95,7 +95,7 @@ def spawn_for_task(db: Session, st: SourceTask, graph=None) -> int | None:
         pass
     engine = SyncEngine(db, graph, s.todo_list_name if s else "StudySync")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     nxt = _next_due(st, now)
     try:
         old = json.loads(st.raw_json or "{}")

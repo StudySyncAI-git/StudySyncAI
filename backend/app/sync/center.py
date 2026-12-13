@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -38,9 +38,16 @@ def _raw_of(t: SourceTask) -> tuple[str | None, str | None]:
 
 
 def _sort_key(item: dict[str, Any]) -> tuple:
-    """未完成在前；有截止的按截止升序（None 垫底）；同级按 id 稳定排序。"""
-    due = item.get("due_at") or "9999"
-    return (item["done"], due, item.get("key", ""))
+    """未完成在前；截止时间解析后升序（无截止沉底）；同级按 key 稳定排序。"""
+    raw = item.get("due_at")
+    ts = None
+    if raw:
+        try:
+            d = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            ts = (d.replace(tzinfo=UTC) if d.tzinfo is None else d).timestamp()
+        except ValueError:
+            pass
+    return (item["done"], ts is None, ts if ts is not None else 0, item.get("key", ""))
 
 
 def _local_item(t: SourceTask, course: Course | None, m: TodoTask | None,
@@ -157,5 +164,5 @@ def center_payload(db: Session, settings, mode: str = "both") -> dict[str, Any]:
         items = [i for i in items if not i["done"]] + kept_done
     out["items"] = sorted(items, key=_sort_key)
     out["total_active"] = sum(1 for i in out["items"] if not i["done"])
-    out["fetched_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    out["fetched_at"] = datetime.now(UTC).isoformat(timespec="seconds")
     return out

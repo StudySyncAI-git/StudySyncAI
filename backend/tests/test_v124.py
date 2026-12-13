@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from app.core import lan
 from app.models import UserSetting
 
-
 # ---------------- 配对令牌 ----------------
 
 def test_ensure_token_generates_once(db):

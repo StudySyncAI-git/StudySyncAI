@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from sqlalchemy import select
@@ -83,16 +83,16 @@ def _window(st: SourceTask) -> tuple[datetime, datetime] | None:
     if not end_raw:
         return None
     end = datetime.fromisoformat(str(end_raw))
-    end = end.replace(tzinfo=timezone.utc) if end.tzinfo is None else end
+    end = end.replace(tzinfo=UTC) if end.tzinfo is None else end
     start_raw = data.get("publish_at")
     start = None
     if start_raw:
         try:
             start = datetime.fromisoformat(str(start_raw))
-            start = start.replace(tzinfo=timezone.utc) if start.tzinfo is None else start
+            start = start.replace(tzinfo=UTC) if start.tzinfo is None else start
         except ValueError:
             start = None
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     start = max(filter(None, [start, now]), default=now)
     if end <= start:  # 快到期/已过：窗口收缩为今天到明天，日期全部落在未来
         end = start + timedelta(days=1)
@@ -230,7 +230,7 @@ def course_plan_of(db: Session, course_id: int) -> dict | None:
 
 def _course_end_hint(db: Session, course_id: int) -> datetime:
     """终点建议：该课程未来 60 天内最晚任务截止；否则 14 天后。"""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     end = now + timedelta(days=14)
     for st in db.scalars(select(SourceTask).where(
             SourceTask.course_id == course_id,
@@ -240,7 +240,7 @@ def _course_end_hint(db: Session, course_id: int) -> datetime:
             if not raw:
                 continue
             d = datetime.fromisoformat(str(raw))
-            d = d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d
+            d = d.replace(tzinfo=UTC) if d.tzinfo is None else d
             if now < d <= now + timedelta(days=60):
                 end = max(end, d)
         except (ValueError, TypeError, json.JSONDecodeError):
@@ -250,7 +250,7 @@ def _course_end_hint(db: Session, course_id: int) -> datetime:
 
 def _gdt(v: datetime) -> dict:
     """aware datetime → Graph DateTimeTimeZone（UTC）。"""
-    vv = v.astimezone(timezone.utc).replace(tzinfo=None)
+    vv = v.astimezone(UTC).replace(tzinfo=None)
     return {"dateTime": vv.isoformat(timespec="seconds") + ".0000000",
             "timeZone": "UTC"}
 
@@ -265,12 +265,12 @@ def generate_course_plan(db: Session, course_id: int, end_date: str | None = Non
     course = db.get(Course, course_id)
     if course is None:
         return {"error": "课程不存在"}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if end_date:
         try:
             from app.providers.chaoxing.mapper import BJ
             end = datetime.strptime(str(end_date)[:10], "%Y-%m-%d") \
-                .replace(hour=23, minute=59, tzinfo=BJ).astimezone(timezone.utc)
+                .replace(hour=23, minute=59, tzinfo=BJ).astimezone(UTC)
         except ValueError:
             return {"error": "终点日期格式不对（示例 2026-12-20）"}
     else:
@@ -360,7 +360,7 @@ def auto_plan(db: Session, graph=None) -> int:
     if row is not None and row.value == "0":
         return 0
     n = 0
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     rows = db.scalars(select(SourceTask).where(
         SourceTask.item_type == "exam",
         SourceTask.status == "synced",
@@ -372,7 +372,7 @@ def auto_plan(db: Session, graph=None) -> int:
             if not end_raw:
                 continue
             end = datetime.fromisoformat(str(end_raw))
-            end = end.replace(tzinfo=timezone.utc) if end.tzinfo is None else end
+            end = end.replace(tzinfo=UTC) if end.tzinfo is None else end
             if end - now < timedelta(days=3):  # 距开考不足 3 天不自动生成
                 continue
             r = generate_plan(db, st, graph)

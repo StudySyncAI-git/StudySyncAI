@@ -3,7 +3,12 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from sqlalchemy import select
+
+from app.models import SourceTask
 from app.providers.chaoxing import homework
+from app.schemas.canonical import CanonicalCourse, CanonicalTask
+from app.sync.engine import SyncEngine
 
 
 def _li(url: str, title: str, status: str, course: str, remain: str = "") -> str:
@@ -95,3 +100,39 @@ def test_norm_title_matches_fullwidth():
 def test_list_prefix_is_weak():
     """work:/mwork: 前缀应被引擎视为弱源（同题时让位给通知源任务）。"""
     assert "work:" in ("examlist:", "mwork:", "work:")
+
+
+# ---------------- 同名不同作业 ----------------
+
+_COURSE = CanonicalCourse(provider="chaoxing", provider_course_id="1",
+                          clazz_id="", name="程序设计基础B")
+
+
+def _same_title_task(wid: str, submitted: bool = False) -> CanonicalTask:
+    return CanonicalTask(
+        provider="chaoxing", provider_course_id="1", clazz_id="",
+        item_type="homework", provider_item_id=f"work:{wid}",
+        title="期末实验作业，2027年1月2日截止",
+        url=f"https://mooc1-api.chaoxing.com/mooc-ans/mooc2/work/task?workId={wid}&enc=abc",
+        importance="normal",
+        raw_payload={"submit_state": "已完成" if submitted else "未提交",
+                     "submitted": submitted, "workId": wid})
+
+
+def test_same_title_different_work_id_kept(db, fake_graph):
+    engine = SyncEngine(db, fake_graph, "任务")
+    a = engine.push(_COURSE, _same_title_task("111"))
+    b = engine.push(_COURSE, _same_title_task("222"))
+    assert a.action == b.action == "created"
+    assert len(fake_graph.created) == 2
+
+
+def test_submitted_broadcast_does_not_touch_sibling_work_id(db, fake_graph):
+    engine = SyncEngine(db, fake_graph, "任务")
+    engine.push(_COURSE, _same_title_task("111"))
+    engine.push(_COURSE, _same_title_task("222"))
+    engine.push(_COURSE, _same_title_task("111", submitted=True))
+    rows = {t.provider_item_id: t.status for t in db.scalars(
+        select(SourceTask).where(SourceTask.provider_item_id.in_(
+            ["work:111", "work:222"]))).all()}
+    assert rows == {"work:111": "submitted", "work:222": "synced"}

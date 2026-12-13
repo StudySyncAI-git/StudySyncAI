@@ -7,6 +7,9 @@ import { api } from "@/lib/api";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { GlassGlow } from "@/components/glass-glow";
 
+// 发版时同步更新：侧栏品牌下方的小字版本号
+const APP_VERSION = "V1.5.9";
+
 const LINKS = [
   { href: "/", label: "仪表盘" },
   { href: "/center", label: "任务中心" },
@@ -99,6 +102,9 @@ export function Nav() {
       <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
         学习任务自动同步
       </div>
+      <div className="mt-0.5 text-[10px] text-[var(--ink-dim)] opacity-70">
+        {APP_VERSION}
+      </div>
     </div>
   );
 
@@ -134,7 +140,7 @@ export function Nav() {
       </nav>
 
       {/* 桌面：固定侧栏 */}
-      <aside className="sticky top-0 hidden h-screen w-56 shrink-0 p-4 md:block">
+      <aside className="studysync-sidebar sticky top-0 hidden h-screen w-56 shrink-0 p-4 md:block">
         <div className="glass-panel flex h-full flex-col rounded-3xl p-5">
           <div className="mb-8">{brand}</div>
           {links}

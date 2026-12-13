@@ -1,13 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, fmtDue, post } from "@/lib/api";
+import { api, fmtDue, post, put } from "@/lib/api";
 import { Btn, CheckCircle, Section, StatusPill, TypeBadge } from "@/components/ui";
 import { AddTaskButton } from "@/components/add-task";
 import { PairQrMini } from "@/components/lan-pair";
 
 interface DoneItem {
   id: number; title: string; item_type: string; status: string; course: string;
+}
+
+interface HomeworkProgress {
+  answered: number; total: number; percent: number; checked_at?: string;
 }
 
 interface Dash {
@@ -19,7 +23,8 @@ interface Dash {
   manual_queue: number;
   by_status: Record<string, number>;
   recent_synced: { id: number; title: string; item_type: string; status: string;
-    course: string; due_at: string | null; url: string | null }[];
+    course: string; due_at: string | null; url: string | null;
+    progress?: HomeworkProgress | null }[];
   recent_done?: DoneItem[];
   recent_deleted?: DoneItem[];
   last_sync_at: string | null;
@@ -31,10 +36,53 @@ interface PollResp {
   skipped?: number; requests?: number; elapsed_s?: number;
 }
 
+interface PollProgress {
+  running: boolean; stage: string; done: number; total: number;
+  percent: number; message: string; elapsed_s?: number | null;
+  last_error?: { kind?: string; message?: string; at?: number } | null;
+}
+
+/* 三天内（含逾期）的待办：用主题色轻底 + 左侧色条突出 */
+const dueWithin3Days = (due: string | null | undefined) => {
+  if (!due) return false;
+  const t = new Date(due).getTime();
+  return Number.isFinite(t) && t < Date.now() + 3 * 86400e3;
+};
+
+/* 作业答题卡进度：只由后端从作业任务读取；考试/测验不会传 progress */
+function HomeworkProgress({ progress }: { progress?: HomeworkProgress | null }) {
+  const p = progress && progress.total > 0 ? progress : null;
+  const percent = p ? Math.max(0, Math.min(100, p.percent)) : 0;
+  return (
+    <span
+      className="flex w-20 shrink-0 flex-col gap-0.5 sm:w-24"
+      title={p
+        ? `作业已完成 ${p.answered}/${p.total} 题（${percent}%）${p.checked_at ? ` · ${p.checked_at.slice(5, 16)}` : ""}`
+        : "这份作业暂无答题卡进度"}
+    >
+      <span className="flex items-center justify-between text-[10px] leading-none text-[var(--ink-dim)]">
+        <span>进度</span>
+        <span className="tabular">{p ? `${p.answered}/${p.total}` : "—"}</span>
+      </span>
+      <span className="block h-1.5 w-full overflow-hidden rounded-full bg-[var(--accent)]/15">
+        <span
+          className="block h-full rounded-full bg-[var(--accent)] transition-[width] duration-500"
+          style={{ width: `${percent}%` }}
+        />
+      </span>
+    </span>
+  );
+}
+
 export default function Dashboard() {
   const [d, setD] = useState<Dash | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pg, setPg] = useState<PollProgress | null>(null);
+  const [intervalMin, setIntervalMin] = useState("10");
+  const [intervalMsg, setIntervalMsg] = useState("");
   const [note, setNote] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
+  /* 后台轮次（启动采集 / 定时轮询）的失败提示：手动采集走 note，两者互不覆盖 */
+  const [bgError, setBgError] = useState<{ kind?: string; message?: string } | null>(null);
   const [showTrash, setShowTrash] = useState(false);
   const [cxok, setCxok] = useState(false);
   const [q, setQ] = useState("");
@@ -73,27 +121,83 @@ export default function Dashboard() {
     []);
   useEffect(() => {
     load();
+    api<{ settings: Record<string, string | number | boolean> }>("/settings")
+      .then((d) => setIntervalMin(String(d.settings.poll_interval_minutes ?? 10)))
+      .catch(() => {});
     const t = setInterval(load, 20000);
     return () => clearInterval(t);
   }, [load]);
 
+  /* V1.5.8：后台轮次（启动采集/定时轮询）失败也要看得见。
+     之前只有手动点「立即采集」才会显示结果，后台失败完全无感——
+     用户把「2 秒就因会话过期失败」误判成「开关没生效」。
+     V1.5.9：同时驱动 pg —— 自动/启动那一轮也要出进度条。 */
+  useEffect(() => {
+    const watch = () => {
+      api<PollProgress>("/system/poll-progress")
+        .then((p) => {
+          setPg(p);
+          setBgError(p.last_error ?? null);
+        })
+        .catch(() => {});
+    };
+    watch();
+    // V1.5.9：空闲 2s → 5s。启动那一轮十几秒，5s 仍能撞见；真在跑时由下面的
+    // running 轮询接管（1s），不必空闲也高频打 /system/poll-progress。
+    const t = window.setInterval(watch, 5000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  /* 任何一轮在跑（手动/启动/定时）都要让进度条动起来：空闲 5s 一次，
+     运行中提到 1s 一次，否则自动那一轮根本看不到过程。 */
+  useEffect(() => {
+    if (!pg?.running) return;
+    const t = window.setInterval(() => {
+      api<PollProgress>("/system/poll-progress").then(setPg).catch(() => {});
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [pg?.running]);
+
+  const saveInterval = async () => {
+    const n = Number(intervalMin);
+    if (!Number.isFinite(n) || n < 1 || n > 1440) {
+      setIntervalMsg("请输入 1–1440 之间的分钟数");
+      return;
+    }
+    const r = await put<{ rejected_keys?: string[] }>("/settings",
+      { poll_interval_minutes: n }).catch(() => ({ rejected_keys: ["网络异常"] }));
+    setIntervalMsg(r.rejected_keys?.length
+      ? `保存失败：${r.rejected_keys.join(", ")}`
+      : `已保存：每 ${n} 分钟自动采集一轮（即时生效）`);
+  };
+
   const poll = async () => {
     setBusy(true);
     setNote(null);
+    const watch = () => {
+      api<PollProgress>("/system/poll-progress").then(setPg).catch(() => {});
+    };
+    watch();
+    const pgTimer = window.setInterval(watch, 600);
     const r: PollResp = await post<PollResp>("/poll")
       .catch((e: Error): PollResp => ({ ok: false, error: "request_failed", message: e.message }));
+    window.clearInterval(pgTimer);
     if (r?.error === "login_expired") {
       setNote({ tone: "warn", text: "学习通会话已过期——请到「登录 / 重新授权」页扫码恢复" });
     } else if (r?.error === "antispider") {
       setNote({ tone: "warn", text: `触发学习通反爬验证，本轮已停止：${r.message ?? ""}（稍后会自动恢复）` });
     } else if (r?.error === "request_failed") {
       setNote({ tone: "err", text: `采集请求失败：${r.message ?? "网络异常"}` });
+    } else if (r?.error === "poll_running") {
+      setNote({ tone: "warn", text: "已有一轮采集正在进行（定时或另一台设备触发），本轮未重复发起" });
     } else if (r?.ok) {
       setNote({
         tone: "ok",
         text: `采集完成：${r.tasks} 条任务处理（新增 ${r.created} · 更新 ${r.updated} · 跳过 ${r.skipped}）· ${r.requests} 次请求 · ${r.elapsed_s}s`,
       });
+      setBgError(null);  // 手动采集成功 → 清掉后台失败横幅
     }
+    watch();
     await load();
     setBusy(false);
   };
@@ -113,6 +217,21 @@ export default function Dashboard() {
           }`}
         >
           {note.text}
+        </div>
+      )}
+      {/* V1.5.8：后台轮次失败横幅（启动采集 / 定时轮询），常驻直到下一轮成功 */}
+      {bgError && (
+        <div className="mb-4 rounded-xl bg-[var(--c-quiz)]/12 px-4 py-2.5 text-xs text-[var(--c-quiz)]">
+          {bgError.kind === "login_expired" ? (
+            <>
+              后台采集失败：学习通会话已过期，任务状态不会更新。
+              <a href="/login/" className="ml-1 underline">去「登录 / 重新授权」扫码恢复</a>
+            </>
+          ) : bgError.kind === "antispider" ? (
+            <>后台采集被学习通反爬拦截，本轮已停止（稍后自动重试）：{bgError.message ?? ""}</>
+          ) : (
+            <>后台采集失败：{bgError.message ?? "详见日志"}</>
+          )}
         </div>
       )}
       {/* 签名时刻：今日焦点玻璃卡 */}
@@ -184,10 +303,44 @@ export default function Dashboard() {
                   className="w-24 bg-transparent text-xs outline-none placeholder:text-[var(--ink-dim)] sm:w-36" />
               </form>
               <AddTaskButton onDone={load} />
-              <Btn tone="primary" onClick={poll} disabled={busy}>
-                {busy ? "采集中…" : "立即采集一轮"}
+              <Btn tone="primary" onClick={poll} disabled={busy || !!pg?.running}>
+                {busy ? "采集中…" : pg?.running ? "后台采集中…" : "立即采集一轮"}
               </Btn>
             </div>
+            {/* 采集进度：任何一轮在跑都显示（手动 busy / 启动 / 定时轮询 pg.running） */}
+            {(busy || pg?.running) && pg && (
+              <div className="w-64 rounded-xl bg-white/8 px-3 py-2 text-left">
+                <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <span className="text-[var(--ink)]">
+                    {!busy && <span className="mr-1 text-[var(--ink-dim)]">自动 ·</span>}
+                    {pg.stage || "采集中"}
+                  </span>
+                  <span className="tabular text-[var(--ink-dim)]">
+                    {pg.total > 0 ? `${pg.done}/${pg.total} · ` : ""}
+                    {pg.percent}%
+                    {pg.elapsed_s ? ` · ${pg.elapsed_s}s` : ""}
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-white/12">
+                  <div className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                    style={{ width: `${pg.percent}%` }} />
+                </div>
+                {pg.message && <div className="mt-1 text-[10px] text-[var(--ink-dim)]">{pg.message}</div>}
+              </div>
+            )}
+            {/* 自定义自动采集间隔（等价于设置页 poll_interval_minutes，改完即时生效） */}
+            <div className="flex items-center gap-2 text-[11px] text-[var(--ink-dim)]">
+              <span>自动采集间隔</span>
+              <input type="number" min={1} max={1440} value={intervalMin}
+                onChange={(e) => setIntervalMin(e.target.value)}
+                className="w-16 rounded-lg bg-white/8 px-2 py-1 text-right text-xs text-[var(--ink)] outline-none" />
+              <span>分钟</span>
+              <button type="button" onClick={saveInterval}
+                className="rounded-lg px-2 py-1 text-[var(--accent)] transition-colors hover:bg-white/8">
+                保存
+              </button>
+            </div>
+            {intervalMsg && <div className="text-[10px] text-[var(--ink-dim)]">{intervalMsg}</div>}
           </div>
         </div>
       </div>
@@ -196,7 +349,7 @@ export default function Dashboard() {
         title="最近同步"
         right={
           <span className="text-xs text-[var(--ink-dim)]">
-            {d?.last_sync_at ? `最近活动 ${d.last_sync_at.slice(5, 16)}` : ""}
+            按截止由近及远{d?.last_sync_at ? ` · 最近活动 ${d.last_sync_at.slice(5, 16)}` : ""}
           </span>
         }
       >
@@ -207,7 +360,10 @@ export default function Dashboard() {
               return (
               <div
                 key={t.id}
-                className="flex items-center gap-3 rounded-xl px-4 py-3 transition-colors hover:bg-[var(--accent)]/8"
+                className={`relative isolate flex items-center gap-3 rounded-xl px-4 py-3 transition-colors hover:bg-[var(--accent)]/8 ${
+                  dueWithin3Days(t.due_at)
+                    ? "before:pointer-events-none before:-z-10 before:absolute before:inset-0 before:rounded-xl before:bg-[rgba(var(--accent-rgb),0.16)] before:shadow-[inset_3px_0_0_0_var(--accent)] before:content-['']"
+                    : ""}`}
               >
                 <CheckCircle done={done} onCheck={() =>
                   post(`/tasks/${t.id}/complete`).then(load).catch(() => {})} />
@@ -224,8 +380,15 @@ export default function Dashboard() {
                     </a>
                   ) : t.title}
                 </span>
-                <span className="tabular hidden w-44 text-right text-xs text-[var(--ink-dim)] sm:block">
+                {t.item_type === "homework" && <HomeworkProgress progress={t.progress} />}
+                <span className={`tabular relative z-10 hidden w-52 text-right text-xs sm:block ${
+                  dueWithin3Days(t.due_at) ? "font-medium text-[var(--ink)]" : "text-[var(--ink-dim)]"}`}>
                   {fmtDue(t.due_at)}
+                  {dueWithin3Days(t.due_at) && (
+                    <span className="ml-1.5 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--bg-base)]">
+                      3天内
+                    </span>
+                  )}
                 </span>
                 <StatusPill status={t.status} />
               </div>

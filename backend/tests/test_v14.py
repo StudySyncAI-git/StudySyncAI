@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC
 from types import SimpleNamespace
 
 from app.providers.chaoxing import progress
@@ -71,15 +72,17 @@ def test_progress_scan_missing_course(db, monkeypatch):
 
 def test_url_transferred_to_winner_on_dedup(db, fake_graph):
     """弱源（带链接）让位时，幸存者拿到直达 URL——否则界面点不了跳转。"""
-    from datetime import datetime, timedelta, timezone as tz
+    from datetime import datetime, timedelta
+
     from sqlalchemy import select as sel
+
     from app.models import SourceTask
     from app.schemas.canonical import CanonicalCourse, CanonicalTask
     from app.sync.engine import SyncEngine
 
     course = CanonicalCourse(provider="chaoxing", provider_course_id="c1",
                              clazz_id="z1", name="测试课")
-    due = datetime.now(tz.utc) + timedelta(days=1)
+    due = datetime.now(UTC) + timedelta(days=1)
     notice = CanonicalTask(
         provider="chaoxing", provider_course_id="c1", clazz_id="z1",
         item_type="homework", provider_item_id="HEX1", title="3-9作业",
@@ -104,9 +107,10 @@ def test_url_transferred_to_winner_on_dedup(db, fake_graph):
 # ---------------- V1.4.2 清退僵尸 mwork 行 + 补链 ----------------
 
 def test_retire_legacy_mwork_supersedes_when_twin_exists(db, fake_graph):
+    from app.models import Course as CM
+    from app.models import SourceTask, TodoTask
     from app.sync.engine import SyncEngine
     from app.sync.pipeline import retire_legacy_mwork
-    from app.models import Course as CM, SourceTask, TodoTask
 
     engine = SyncEngine(db, fake_graph, "")
     ca = CM(provider="chaoxing", provider_course_id="cA", clazz_id="z",
@@ -132,7 +136,8 @@ def test_retire_legacy_mwork_supersedes_when_twin_exists(db, fake_graph):
 
     from sqlalchemy import select
     n = retire_legacy_mwork(db, engine)
-    db.refresh(zombie); db.refresh(lone)
+    db.refresh(zombie)
+    db.refresh(lone)
     assert n == 1
     assert zombie.status == "superseded"   # 有孪生 → 让位（映射迁给孪生）
     assert lone.status == "synced"         # 独行 → 保留
@@ -141,10 +146,12 @@ def test_retire_legacy_mwork_supersedes_when_twin_exists(db, fake_graph):
 
 
 def test_propagate_task_urls_to_family_twins(db):
-    from datetime import datetime, timedelta, timezone as tz
-    from app.sync.pipeline import propagate_task_urls
-    from app.models import Course as CM, SourceTask
+    from datetime import datetime, timedelta
+
+    from app.models import Course as CM
+    from app.models import SourceTask
     from app.schemas.canonical import CanonicalCourse, CanonicalTask
+    from app.sync.pipeline import propagate_task_urls
 
     ca = CM(provider="chaoxing", provider_course_id="cA", clazz_id="z",
             name="高等数学(1)")
@@ -166,7 +173,7 @@ def test_propagate_task_urls_to_family_twins(db):
     feed = CanonicalTask(
         provider="chaoxing", provider_course_id="cA", clazz_id="z",
         item_type="homework", provider_item_id="work:77", title="第M章作业",
-        due_at=datetime.now(tz.utc) + timedelta(days=1),
+        due_at=datetime.now(UTC) + timedelta(days=1),
         url="https://x/work/task?courseId=cA&enc=ABC",
         raw_payload={"submitted": False, "courseName": "高等数学(1)"})
     n = propagate_task_urls(db, [feed], [CanonicalCourse(
@@ -174,3 +181,42 @@ def test_propagate_task_urls_to_family_twins(db):
     assert n == 1                                   # 只补同族孪生
     assert "enc=ABC" in twin.raw_json
     assert "url" not in other.raw_json              # 线代同名不误伤
+
+
+def test_backfill_exam_urls_by_provider_id(db):
+    from datetime import datetime, timedelta
+
+    from app.models import Course as CM
+    from app.models import SourceTask
+    from app.schemas.canonical import CanonicalTask
+    from app.sync.pipeline import backfill_exam_urls
+
+    ca = CM(provider="chaoxing", provider_course_id="cA", clazz_id="z",
+            name="线性代数A")
+    cb = CM(provider="chaoxing", provider_course_id="cB", clazz_id="y",
+            name="高等数学(1)")
+    db.add_all([ca, cb])
+    db.commit()
+    stale = SourceTask(
+        provider="chaoxing", course_id=ca.id, item_type="quiz",
+        provider_item_id="examlist:abc123", title="第四章单元测验",
+        status="synced", raw_json=json.dumps({"url": None}), content_hash="h1")
+    other = SourceTask(
+        provider="chaoxing", course_id=cb.id, item_type="quiz",
+        provider_item_id="examlist:def456", title="第四章单元测验",
+        status="synced", raw_json=json.dumps({"url": None}), content_hash="h2")
+    db.add_all([stale, other])
+    db.commit()
+    due = datetime.now(UTC) + timedelta(days=3)
+    feed = CanonicalTask(
+        provider="chaoxing", provider_course_id="", clazz_id="",
+        item_type="quiz", provider_item_id="examlist:abc123",
+        title="第四章单元测验", due_at=due, url=(
+            "https://mooc1.chaoxing.com/exam-ans/exam/test/examcode/examnotes"
+            "?examId=11510386&courseId=267166493&classId=154893264&cpi=562811111"))
+    n = backfill_exam_urls(db, [feed], [ca, cb])
+    assert n == 1
+    db.rollback()                      # 证明已 commit：回滚后仍能读到链接
+    db.expire_all()
+    assert "examId=11510386" in json.loads(stale.raw_json)["url"]
+    assert not json.loads(other.raw_json).get("url")   # 同名不同课程不误补

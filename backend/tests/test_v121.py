@@ -17,7 +17,6 @@ from app.core.config import Settings, set_env_value
 from app.models import UserSetting
 from app.sync.graph_client import AuthError, GraphClient
 
-
 # ---------------- set_env_value：白名单 + .env 落盘 ----------------
 
 def test_set_env_value_rejects_secret_keys(tmp_path, monkeypatch):
