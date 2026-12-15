@@ -383,13 +383,28 @@ def kb_ask(body: dict) -> dict:
 
 @router.post("/poll")
 def trigger_poll() -> dict:
-    t0 = time.time()
+    """立即返回并派发后台采集轮（V1.6）。
+
+    此前是同步长连接：一轮 40~60s，手机弱网必超时、前端请求挂死。现在前端
+    靠 /system/poll-progress 轮询阶段与结果（last_stats / last_error）。
+    """
+    import threading as _th
+
     from app.sync.pipeline import poll_once_guarded
 
-    stats = poll_once_guarded(make_session(), get_settings())
-    stats["elapsed_s"] = round(time.time() - t0, 1)
-    _progress_invalidate()   # 采集完看板要回源，别吃旧缓存
-    return stats
+    def _run() -> None:
+        # 后台线程不继承请求 ContextVar → session 不会被中间件登记，须显式关闭
+        db = make_session()
+        try:
+            poll_once_guarded(db, get_settings())
+        except Exception:
+            logging.getLogger("api.poll").exception("后台采集线程异常")
+        finally:
+            db.close()
+            _progress_invalidate()   # 采集完看板要回源，别吃旧缓存
+
+    _th.Thread(target=_run, name="manual-poll", daemon=True).start()
+    return {"started": True, "elapsed_s": 0.0}
 
 
 # ---------------- 课程 ----------------
@@ -399,6 +414,11 @@ def trigger_poll() -> dict:
 _PROGRESS_TTL_S = 90.0
 _progress_cache: dict = {"at": 0.0, "hw": [], "exams": [], "ok": False}
 _progress_lock = threading.Lock()
+# 单飞（singleflight）：并发请求只让第一个去打学习通，其余等它完成后读缓存。
+# 锁内绝不发网络请求——历史上锁内做 2 个 HTTP（几十秒），多标签页/手机同时
+# 打开看板时所有请求堵在这把锁上，线程池被占满。
+_progress_event: threading.Event | None = None
+_PROGRESS_WAIT_S = 90.0
 
 
 def _progress_live(force: bool = False) -> tuple[list, list, bool]:
@@ -406,17 +426,41 @@ def _progress_live(force: bool = False) -> tuple[list, list, bool]:
 
     返回 (hw, exams, cached)。任一请求抛异常（会话过期等）则降级为空列表，
     且**不写缓存**——避免把"会话过期"的结果缓存住，恢复后还要干等 TTL。
+
+    并发：缓存过期时第一个请求成为 leader 在锁外发请求，其余请求在 event 上
+    等待（不占锁、不重复打学习通）。leader 完成/异常都会 set event。
     """
     def _fresh() -> bool:
-        if _progress_cache["ok"] and time.time() - _progress_cache["at"] < _PROGRESS_TTL_S:
-            return True
-        return False
+        return bool(_progress_cache["ok"] and
+                    time.time() - _progress_cache["at"] < _PROGRESS_TTL_S)
+
+    global _progress_event
 
     if not force and _fresh():
         return _progress_cache["hw"], _progress_cache["exams"], True
-    with _progress_lock:                      # 多标签页同时打开只打一轮请求
+
+    leader = False
+    with _progress_lock:
         if not force and _fresh():
             return _progress_cache["hw"], _progress_cache["exams"], True
+        event = _progress_event
+        if event is None:
+            # 没人正在拉 → 我来做。force 时若已有 leader 也让它继续，自己等它
+            # 完成后再判断；避免两轮并发打学习通。
+            event = threading.Event()
+            _progress_event = event
+            leader = True
+
+    if not leader:
+        # 等同伴完成（带超时兜底，防止 leader 线程意外死亡导致永久等待）。
+        # 唤醒后直接读它写入的缓存：成功时是最新的实时数据，失败时 ok=False
+        # 保留旧值/空列表（看板降级）。不能再用 _fresh() 判断——force 请求
+        # 会因此被误判成"缓存未刷新"而返回空。
+        event.wait(_PROGRESS_WAIT_S)
+        with _progress_lock:
+            return _progress_cache["hw"], _progress_cache["exams"], False
+
+    try:
         from app.providers.chaoxing.client import ChaoxingHTTP
         from app.providers.chaoxing.exams import fetch_exams
         from app.providers.chaoxing.homework import fetch_homework_status
@@ -431,8 +475,15 @@ def _progress_live(force: bool = False) -> tuple[list, list, bool]:
             exams = fetch_exams(http)         # 1 请求：考试列表
         except Exception:                     # noqa: BLE001
             exams, ok = [], False
-        _progress_cache.update(at=time.time(), hw=hw, exams=exams, ok=ok)
+        with _progress_lock:
+            # 失败也更新缓存（hw/exams 为空 + ok=False）：既让等待者读到降级值，
+            # 又保证 _fresh() 为假——会话恢复后下一次请求立即回源，不干等 TTL。
+            _progress_cache.update(at=time.time(), hw=hw, exams=exams, ok=ok)
         return hw, exams, False
+    finally:
+        with _progress_lock:
+            _progress_event = None
+        event.set()   # 唤醒所有等待者（先清 event 再 set，避免后来者加入旧一轮）
 
 
 def _progress_invalidate() -> None:

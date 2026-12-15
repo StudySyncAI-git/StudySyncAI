@@ -70,7 +70,28 @@ class ChaoxingHTTP:
         self._last_request = 0.0
         self.request_count = 0
         self.last_base_html: str = ""   # 探活页复用：避免取 fid 再请求一次
+        self._closed = False
         self._load_cookies()
+        try:
+            from app.core.resources import register
+            register(self)
+        except ImportError:  # 精简环境未带 resources 模块
+            pass
+
+    def close(self) -> None:
+        """释放底层连接池。幂等——请求级中间件与 GC 兜底可能都调用。"""
+        if not self._closed:
+            self._closed = True
+            self._client.close()
+
+    def __del__(self) -> None:
+        # CPython 引用计数即时回收：函数内局部变量在函数返回时即触发，
+        # 覆盖 routes.py 里大量临时 ChaoxingHTTP() 实例（无显式 close）。
+        # httpx 0.28 的 Client 自身没有 __del__，由这里兜底。
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001  解释器关闭阶段属性可能已清空
+            pass
 
     # ---------------- Cookie 持久化 ----------------
 

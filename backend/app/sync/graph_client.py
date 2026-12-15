@@ -34,6 +34,25 @@ class GraphClient:
         self._http = httpx.Client(timeout=30)
         self._access: str | None = None
         self._expires: float = 0.0
+        self._closed = False
+        # 请求内创建的实例由请求级中间件在响应后显式关闭；非请求路径靠 __del__
+        try:
+            from app.core.resources import register
+            register(self)
+        except ImportError:  # 精简环境未带 resources 模块
+            pass
+
+    def close(self) -> None:
+        """释放底层连接池（幂等）。"""
+        if not self._closed:
+            self._closed = True
+            self._http.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001  解释器关闭阶段属性可能已清空
+            pass
 
     # ---------------- OAuth 2.0 设备码流 ----------------
 

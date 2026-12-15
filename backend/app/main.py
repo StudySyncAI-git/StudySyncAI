@@ -9,10 +9,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import app.knowledge.models  # noqa: F401  确保知识库表随 create_all 建表
 from app.api.routes import router
+from app.core import resources
 from app.core.config import bundle_dir, get_settings
 from app.core.instance import InstanceLock
 from app.core.logging import setup_logging
-from app.db import ensure_columns, make_engine
+from app.db import begin_request_sessions, close_request_sessions, ensure_columns, make_engine
 from app.models import Base
 from app.scheduler import start_scheduler, stop_scheduler
 
@@ -52,6 +53,24 @@ app.include_router(router)
 from app.core.lan import install_lan_guard  # noqa: E402
 
 install_lan_guard(app)  # 非本机来源访问 /api/* 需配对令牌（本机不受影响）
+
+
+@app.middleware("http")
+async def request_session_guard(request, call_next):
+    """每个请求创建的所有 DB session 在响应后统一关闭（含异常分支）。
+
+    覆盖 routes.py 全部 make_session() 调用点；非请求路径（调度器/CLI）不经过
+    此中间件，ContextVar 为空，行为与旧版一致。
+    """
+    begin_request_sessions()
+    resources.begin_request()
+    try:
+        return await call_next(request)
+    finally:
+        close_request_sessions()
+        resources.close_request()
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],

@@ -31,6 +31,7 @@ interface Dash {
 }
 
 interface PollResp {
+  started?: boolean;
   ok?: boolean; error?: string; message?: string; note?: string;
   tasks?: number; created?: number; updated?: number;
   skipped?: number; requests?: number; elapsed_s?: number;
@@ -40,6 +41,8 @@ interface PollProgress {
   running: boolean; stage: string; done: number; total: number;
   percent: number; message: string; elapsed_s?: number | null;
   last_error?: { kind?: string; message?: string; at?: number } | null;
+  last_stats?: PollResp | null;
+  started_at?: number | null;
 }
 
 /* 三天内（含逾期）的待办：用主题色轻底 + 左侧色条突出 */
@@ -174,30 +177,45 @@ export default function Dashboard() {
   const poll = async () => {
     setBusy(true);
     setNote(null);
-    const watch = () => {
-      api<PollProgress>("/system/poll-progress").then(setPg).catch(() => {});
-    };
-    watch();
-    const pgTimer = window.setInterval(watch, 600);
+    // V1.6：/poll 改为立即返回（后台线程采集），结果从 poll-progress 的
+    // last_stats / last_error 读取。轮询直到本轮结束（running 由 true→false）。
     const r: PollResp = await post<PollResp>("/poll")
       .catch((e: Error): PollResp => ({ ok: false, error: "request_failed", message: e.message }));
-    window.clearInterval(pgTimer);
-    if (r?.error === "login_expired") {
-      setNote({ tone: "warn", text: "学习通会话已过期——请到「登录 / 重新授权」页扫码恢复" });
-    } else if (r?.error === "antispider") {
-      setNote({ tone: "warn", text: `触发学习通反爬验证，本轮已停止：${r.message ?? ""}（稍后会自动恢复）` });
-    } else if (r?.error === "request_failed") {
-      setNote({ tone: "err", text: `采集请求失败：${r.message ?? "网络异常"}` });
-    } else if (r?.error === "poll_running") {
+    if (!r?.started && r?.error !== "request_failed") {
+      setBusy(false);
       setNote({ tone: "warn", text: "已有一轮采集正在进行（定时或另一台设备触发），本轮未重复发起" });
-    } else if (r?.ok) {
+      return;
+    }
+    if (r?.error === "request_failed") {
+      setBusy(false);
+      setNote({ tone: "err", text: `采集请求失败：${r.message ?? "网络异常"}` });
+      return;
+    }
+    // 等后台轮次结束：running 熄灭（或 started_at 变化后熄灭）
+    let final: PollProgress | null = null;
+    for (let i = 0; i < 300; i++) {          // 最多 5 分钟，覆盖长轮次
+      await new Promise((res) => window.setTimeout(res, 600));
+      const cur = await api<PollProgress>("/system/poll-progress").catch(() => null);
+      if (cur) { setPg(cur); final = cur; }
+      if (cur && !cur.running && (cur.last_stats || cur.last_error)) break;
+    }
+    if (final?.last_error) {
+      const e = final.last_error;
+      if (e.kind === "login_expired") {
+        setNote({ tone: "warn", text: "学习通会话已过期——请到「登录 / 重新授权」页扫码恢复" });
+      } else if (e.kind === "antispider") {
+        setNote({ tone: "warn", text: `触发学习通反爬验证，本轮已停止：${e.message ?? ""}（稍后会自动恢复）` });
+      } else {
+        setNote({ tone: "err", text: `采集失败：${e.message ?? "详见日志"}` });
+      }
+    } else if (final?.last_stats) {
+      const s = final.last_stats;
       setNote({
         tone: "ok",
-        text: `采集完成：${r.tasks} 条任务处理（新增 ${r.created} · 更新 ${r.updated} · 跳过 ${r.skipped}）· ${r.requests} 次请求 · ${r.elapsed_s}s`,
+        text: `采集完成：${s.tasks} 条任务处理（新增 ${s.created} · 更新 ${s.updated} · 跳过 ${s.skipped}）· ${s.requests} 次请求 · ${s.elapsed_s ?? final.elapsed_s}s`,
       });
       setBgError(null);  // 手动采集成功 → 清掉后台失败横幅
     }
-    watch();
     await load();
     setBusy(false);
   };

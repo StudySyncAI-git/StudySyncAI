@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
@@ -184,15 +185,18 @@ def _download(http: ChaoxingHTTP, course: Course, material: dict,
               save_dir: Path, cpi: str) -> Path | None:
     """下载单个资料文件（302 签名 URL → CDN，需 Referer）"""
     import httpx
-    # 学习通限速客户端不管 302——直接用裸 httpx 走完整签名流程
-    r = http._client.get(URL_DOWNLOAD, params={
+    safe_name = re.sub(r'[<>:"/\\|?*]', "_", material["name"])[:120]
+    path = save_dir / safe_name
+    # 已有文件先跳过：避免为不用的文件白打一次请求（限速 2s/次，一轮几十个文件）
+    if path.exists():  # 增量跳过重下载（内容变更由 ingest_course 的 hash 比对兜底）
+        return path
+    # 走 http.get() 而非裸 _client：保留 _throttle 限速 + _guard 风控/登录态检查。
+    # follow_redirects=False 必须显式传：客户端默认跟随重定向，而签名 URL 的
+    # Location 要自己取出来给 CDN 用（带 Referer），不能让 httpx 直接跟。
+    r = http.get(URL_DOWNLOAD, params={
         "dataId": material["data_id"], "classId": course.clazz_id,
         "cpi": cpi or "0", "courseId": course.provider_course_id,
         "ut": "s"}, follow_redirects=False)
-    safe_name = re.sub(r'[<>:"/\\|?*]', "_", material["name"])[:120]
-    path = save_dir / safe_name
-    if path.exists():  # 已有（增量跳过重下载，除非 hash 变化——MVP 直接跳）
-        return path
     if r.status_code == 302:
         cdn = r.headers.get("Location", "")
         if not cdn:
@@ -299,6 +303,30 @@ def ingest_course(course_id: int, material_types: set[str] | None = None) -> dic
                     _ingest_state["failed"] += 1
                     continue
                 h = file_hash(path)
+                # 跨课程内容去重（V1.6）：同一份教材常挂在多门课下（如高数上册
+                # 在 course 4 与 22 各一份 ~300MB）。若库里已有相同 content_hash
+                # 的文档且源文件仍在，把刚下载的副本换成指向它的硬链接——
+                # 两个课程各自路径不变（数据库引用不动），磁盘只存一份。
+                try:
+                    # 只找其他课程的孪生文档：本课程的同名文档在下面正常走
+                    # 内容变更流程，不能被去重逻辑替换掉 source of truth。
+                    twin = db.scalars(select(KbDocument).where(
+                        KbDocument.content_hash == h,
+                        KbDocument.course_id != course.id,
+                    ).limit(1)).first()
+                except Exception:  # noqa: BLE001  去重失败不影响正常入库
+                    twin = None
+                if twin is not None and twin.file_path and \
+                        Path(twin.file_path).exists() and \
+                        os.path.normcase(os.path.abspath(twin.file_path)) != \
+                        os.path.normcase(os.path.abspath(str(path))):
+                    try:
+                        os.unlink(path)
+                        os.link(twin.file_path, path)
+                        log.info("  ♻ 跨课程去重：%s → 复用 %s", mat["name"],
+                                 twin.file_path)
+                    except OSError as e:
+                        log.debug("跨课程去重跳过（%s）", e)
                 if is_chapter:
                     doc = db.scalars(select(KbDocument).where(
                         KbDocument.course_id == course.id,

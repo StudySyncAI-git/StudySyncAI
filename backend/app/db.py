@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+from contextvars import ContextVar
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
@@ -15,6 +16,14 @@ from app.core.config import get_settings
 _engines: dict[str, Engine] = {}
 _factories: dict[str, sessionmaker] = {}
 _lock = threading.RLock()
+
+# 请求级会话登记（V1.6）：FastAPI 把每个 HTTP 请求放进独立 ContextVar 上下文，
+# 同步路由经 threadpool 执行也能读到同一上下文（已实测）。make_session() 在此
+# 列表里的 session 由 request session 中间件统一 close——覆盖异常分支，且不用
+# 改动 routes.py 里几十个调用点。非请求路径（调度器/CLI/后台线程）ContextVar
+# 为空，行为不变，仍由各调用方自行管理生命周期。
+_request_sessions: ContextVar[list[Session] | None] = ContextVar(
+    "studysync_request_sessions", default=None)
 
 
 def _default_url() -> str:
@@ -64,7 +73,29 @@ def make_session(url: str | None = None) -> Session:
             if factory is None:
                 factory = sessionmaker(bind=make_engine(url), expire_on_commit=False)
                 _factories[url] = factory
-    return factory()
+    session = factory()
+    registered = _request_sessions.get()
+    if registered is not None:
+        registered.append(session)
+    return session
+
+
+# ---- 请求生命周期中间件配套（main.py 注册） ----
+
+
+def begin_request_sessions() -> None:
+    """在请求入口初始化会话登记列表。"""
+    _request_sessions.set([])
+
+
+def close_request_sessions() -> None:
+    """请求结束（含异常）时关闭本次请求创建的全部 session。"""
+    for session in _request_sessions.get() or ():
+        try:
+            session.close()
+        except Exception:  # noqa: BLE001  关闭失败不影响响应
+            pass
+    _request_sessions.set(None)
 
 
 def ensure_columns(eng) -> int:

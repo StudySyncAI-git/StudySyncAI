@@ -237,3 +237,64 @@ def test_progress_live_cache_ttl_force_and_failure(monkeypatch):
     calls["fail"] = False
     _, _, cached = routes._progress_live()
     assert not cached and calls["hw"] == 5
+
+
+def test_progress_live_singleflight_no_io_under_lock(monkeypatch):
+    """并发请求只打一轮学习通，且等待者不持有锁（单飞，不再锁内做网络 IO）。"""
+    import threading
+    import time
+
+    import app.api.routes as routes
+    from app.providers.chaoxing import client, exams, homework
+
+    calls = {"n": 0}
+    started = threading.Event()
+    release = threading.Event()
+
+    class _HTTP:
+        def __init__(self, *a, **k):
+            pass
+
+    def _slow_hw(_http):
+        calls["n"] += 1
+        started.set()
+        release.wait(5)          # 模拟几十秒网络 IO
+        return []
+
+    def _ex(_http):
+        return []
+
+    monkeypatch.setattr(client, "ChaoxingHTTP", _HTTP)
+    monkeypatch.setattr(homework, "fetch_homework_status", _slow_hw)
+    monkeypatch.setattr(exams, "fetch_exams", _ex)
+    routes._progress_cache.update(at=0.0, hw=[], exams=[], ok=False)
+    routes._progress_event = None
+
+    results = {}
+
+    def leader():
+        results["leader"] = routes._progress_live()
+
+    def waiter():
+        # 等 leader 真正进入网络 IO 后再发起，确保撞上单飞窗口
+        started.wait(2)
+        t0 = time.time()
+        results["waiter"] = routes._progress_live()
+        results["wait_s"] = time.time() - t0
+
+    t1 = threading.Thread(target=leader)
+    t2 = threading.Thread(target=waiter)
+    t1.start()
+    t2.start()
+    started.wait(2)              # leader 已进入 fetch
+    # 关键断言：leader 做网络 IO 期间锁是空闲的
+    assert routes._progress_lock.acquire(timeout=0.5), "锁被网络 IO 占住"
+    routes._progress_lock.release()
+    release.set()
+    t1.join(5)
+    t2.join(5)
+
+    assert calls["n"] == 1, f"并发重复打了 {calls['n']} 轮学习通"
+    assert results["wait_s"] < 1.0, "等待者没有及时被唤醒"
+    assert results["leader"][2] is False
+    assert results["waiter"][2] is False
